@@ -10,6 +10,8 @@ just download the code and put it in your s&box folder under mounts
 tried to get things accurate but it falls behind in some places
 
 
+made on claude free tier lol
+
 problems
 
 # Outer Wilds
