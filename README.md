@@ -3,11 +3,24 @@
 heya i told claude to "make my fayvrite gaems work s&box no mistake" and voila
 made for fun don't expect quality, i don't know any coding whatsoever lol
 
-tried to get things accurate but it falls behind
-
-everything below is sloppy slop slop
+tried to get things accurate but it falls behind in some places
 
 
+problems
+
+# Outer Wilds
+
+maps load but not well at all, maybe i'll fix idk
+don't load solarsystem. do not. or do if you have like a nasa supercomputer or something
+
+
+# SOMA
+
+maps have no skyboxes, lighting is kinda okayish
+some things are the wrong scale, some things have no collision, doors do not work
+
+
+# everything below is sloppy slop slop
 
 A collection of experimental s&box mounts that load assets, models and entities from installed games.
 The mounts read supported game files at runtime and do not include game assets or replace the source games.
