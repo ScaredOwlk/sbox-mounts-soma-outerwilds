@@ -13,14 +13,6 @@ Conversion: Collada `.dae` meshes, skins and `.dae_anim` clips (resampled at 30 
 (Diffuse + NMap), DDS via `TextureLoader.FromDds`, convex-hull physics for props, Y-up metres -> Z-up inches.
 NPCs wander the NavMesh and play idle/walk/run sequences by speed (`UseAnimGraph = false`).
 
-## Untested (not compiled here, no .NET SDK)
-- Winding: if faces are inside out set `SomaModelConverter.FlipWinding = true`.
-- Facing: if characters face sideways, change the `Y_UP` matrix in `Basis`.
-- Guessed: `ModelBuilder.AddBody(...).AddHull(...)`, `AddFrame(Transform[])`, `ComputeTangents` quality, `.ent` element names (parsed leniently; check a real file).
-
-## Not handled
-FBX-only meshes/clips, animation events, exact physics shapes.
-
 
 ## Scripting API (port of `script/helpers/helper_ai.hps`)
 
@@ -116,7 +108,7 @@ Ported from the agent scripts. Detection ranges are the scripts' own. None of th
 - Health: deepsea suit 600, Proxy 350, Akers 450, Johan Ross 666, Robothead 300, infected robot 500, Flesher 250.
 - Proxy, Flesher and infected robot hit for 45. NPCs need respawning after an update.
 
-Not ported: screen distortion, doors, the robot's headlight and the kill camera sequences.
+Not ported: screen distortion, doors, the kill camera sequences.
 
 ## Audio
 
