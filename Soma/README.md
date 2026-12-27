@@ -219,8 +219,6 @@ Remade (from `agent_remade.hps`):
 - **Lights**: NPC lights were created in the prefab factory and lost when the prefab was serialized. `SomaNpcLights` now stores its definitions as a `[Property] string[]` and builds the lights in `OnStart`.
 - **MeshScaleOffset** (Flesher 1.25, Puppet 1.215) scales the visible model only, not the collision capsule. Set `SomaNpcFactory.UseMeshScale = false` to turn it off.
 
-Nothing here has been run inside s&box. It was checked against your real DAE files with a console harness and stub compile only.
-
 ## Worker and Leviathan animation fixes (2026-12-27)
 
 - **Worker "model in the sky"**: the mesh is in metres but its clips are in centimetres, so every bone moved 100 times too far. Clip translations are now scaled by clip unit / mesh unit.
