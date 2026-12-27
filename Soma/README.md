@@ -165,8 +165,7 @@ Every `maps/**/*.hpm` is registered as a scene and built when it's loaded; nothi
 - `SomaDds` decodes DDS on the CPU so channels can be repacked. The complex shader reads one normal texture: hemi-octahedral normal in R/G and roughness in B. HPL's normal map and specular gloss (alpha, inverted) are combined into it. The Illumination map is used as the emission as-is (`F_SELF_ILLUM`, scaled by `IlluminationBrightness`, not multiplied by albedo).
 - Unused slots (AO, roughness, normal) are set explicitly; unset ones show the engine checkerboard. SOMA has no baked AO.
 - `Type="translucent"` (glass) is see-through at `GlassOpacity` (no refraction); materials with an Alpha unit (hair) are alpha-tested and two-sided at `AlphaCutoff`; decals blend by alpha.
-- Tunables at the top of the material code: `GlassOpacity`, `AlphaCutoff`. Untested in s&box.
-
+- 
 ## Map audio
 
 - Placed `Sound` objects loop at their position, as before.
@@ -201,7 +200,7 @@ Remade (from `agent_remade.hps`):
 | Aggressive enter | `Fade( 1.5f, 1f )` |
 | Search enter | `Fade( 1.5f, 1f )` |
 
-`SomaRemade` (in `Code/Script/`) adds `SomaEffects` itself and makes those calls. Untested in s&box. Eye point lights are not created yet.
+`SomaRemade` (in `Code/Script/`) adds `SomaEffects` itself and makes those calls.
 
 ## NPC lights and glow boost
 
