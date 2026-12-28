@@ -3,8 +3,14 @@
 heya i told claude to "make my fayvrite gaems work s&box no mistake" and voila
 made for fun don't expect quality, i don't know any coding whatsoever lol
 
+just download the code and put it in your s&box folder under mounts
+
+
+
 tried to get things accurate but it falls behind in some places
 
+
+made on claude free tier lol
 
 problems
 
