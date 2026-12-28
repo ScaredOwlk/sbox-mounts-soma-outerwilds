@@ -25,6 +25,10 @@ don't load solarsystem. do not. or do if you have like a nasa supercomputer or s
 maps have no skyboxes, lighting is kinda okayish
 some things are the wrong scale, some things have no collision, doors do not work
 
+# Overlord and Overlord II
+
+really early really bad, maybe acceptable one day????
+
 
 # everything below is sloppy slop slop
 
