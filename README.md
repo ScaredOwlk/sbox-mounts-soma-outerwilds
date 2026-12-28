@@ -12,21 +12,46 @@ tried to get things accurate but it falls behind in some places
 
 made on claude free tier lol
 
-problems
+
 
 # Outer Wilds
+
+Content
+
+Artifact "weapon"
+Dream Candles
+Grapple totem
+Ship !!EARLY!!
+
+Inhabitant of the Stranger characters, full list with replicated behaviour
+Prisoner friendly stranger
+Map loading
+
+Problems
 
 maps load but not well at all, maybe i'll fix idk
 don't load solarsystem. do not. or do if you have like a nasa supercomputer or something
 
+grapple totem needs fix, right now it uses some wrong meshes and looks funky
 
 # SOMA
+
+All hostile NPCS replicated with game accurate behaviour
+K8 friend
+Stungun and Omnitool weapons !!!BROKEN!!!
+Map loading
+
+
+Problems
 
 maps have no skyboxes, lighting is kinda okayish
 some things are the wrong scale, some things have no collision, doors do not work
 
 # Overlord and Overlord II
 
+NPCs and Maps
+
+Problems
 really early really bad, maybe acceptable one day????
 
 
