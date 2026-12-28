@@ -1,0 +1,18 @@
+{
+  "Title": "Overlord",
+  "Type": "mount",
+  "Org": "local",
+  "Ident": "overlord",
+  "Schema": 1,
+  "IncludeSourceFiles": false,
+  "Resources": null,
+  "PublishUsedAssetsOnly": false,
+  "PackageReferences": [],
+  "EditorReferences": null,
+  "Mounts": [ "overlord", "overlord2" ],
+  "IsStandaloneOnly": false,
+  "Metadata": {
+    "ParentPackage": "facepunch.sandbox",
+    "StartupScene": "scenes/sandbox.scene"
+  }
+}
