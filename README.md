@@ -1,5 +1,3 @@
-# S&box vibecoded mounts
-
 heya i told claude to "make my fayvrite gaems work s&box no mistake" and voila
 made for fun don't expect quality, i don't know any coding whatsoever lol
 
@@ -21,25 +19,27 @@ Content
 Artifact "weapon"
 Dream Candles
 Grapple totem
-Ship !!EARLY!!
+Hearthian Ships
+Stranger Ship
 
 Inhabitant of the Stranger characters, full list with replicated behaviour
-Prisoner friendly stranger
-Map loading
+Prisoner friendly
+
+Map loading is in better shape, not good stilll, no idea what to do with the whole gravity thing, also no colliders
 
 Problems
 
 maps load but not well at all, maybe i'll fix idk
 don't load solarsystem. do not. or do if you have like a nasa supercomputer or something
 
-grapple totem needs fix, right now it uses some wrong meshes and looks funky
+Dream World items need to be fixed, Simulation effects showing up
 
 # SOMA
 
 All hostile NPCS replicated with game accurate behaviour
 K8 friend
 Stungun and Omnitool weapons !!!BROKEN!!!
-Map loading
+Decent Map loading
 
 
 Problems
@@ -51,9 +51,14 @@ some things are the wrong scale, some things have no collision, doors do not wor
 
 NPCs and Maps
 
-Problems
-really early really bad, maybe acceptable one day????
+Overlord - Roams, commands minions and attacks
+Minions - Brown, Red, Green, Blue, all have most behaviours, Reds shoot fireballs, Blues revive and heal, Greens latch onto foes
 
+Enemies too
+
+
+Problems
+Map loading is okay 
 
 # everything below is sloppy slop slop
 
