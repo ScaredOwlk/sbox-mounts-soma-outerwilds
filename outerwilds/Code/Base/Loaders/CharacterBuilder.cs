@@ -266,7 +266,7 @@ internal sealed partial class CharacterBuilder( GameMount mount, ModelSource sou
 		foreach ( var binding in clip.Bindings )
 			for ( int i = 1; i < bones.Count; i++ )
 				if ( bones[i].Path == binding.Path ) targets.Add( (i, binding) );
-		var body = clip.IsHumanoid ? avatar.Body.Select( p => (Bone: bones.FindIndex( b => b.Path == p.Path ), p.Index) ).ToArray() : [];
+		var body = clip.IsHumanoid && avatar?.IsHuman == true ? avatar.Body.Select( p => (Bone: bones.FindIndex( b => b.Path == p.Path ), p.Index) ).ToArray() : [];
 		if ( targets.Count == 0 && !body.Any( p => p.Bone >= 0 ) ) return;
 
 		var animation = builder.AddAnimation( name, clip.SampleRate ).WithLooping( clip.IsLooping );

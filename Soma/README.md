@@ -13,6 +13,14 @@ Conversion: Collada `.dae` meshes, skins and `.dae_anim` clips (resampled at 30 
 (Diffuse + NMap), DDS via `TextureLoader.FromDds`, convex-hull physics for props, Y-up metres -> Z-up inches.
 NPCs wander the NavMesh and play idle/walk/run sequences by speed (`UseAnimGraph = false`).
 
+## Untested (not compiled here, no .NET SDK)
+- Winding: if faces are inside out set `SomaModelConverter.FlipWinding = true`.
+- Facing: if characters face sideways, change the `Y_UP` matrix in `Basis`.
+- Guessed: `ModelBuilder.AddBody(...).AddHull(...)`, `AddFrame(Transform[])`, `ComputeTangents` quality, `.ent` element names (parsed leniently; check a real file).
+
+## Not handled
+FBX-only meshes/clips, animation events, exact physics shapes.
+
 
 ## Scripting API (port of `script/helpers/helper_ai.hps`)
 
@@ -108,7 +116,7 @@ Ported from the agent scripts. Detection ranges are the scripts' own. None of th
 - Health: deepsea suit 600, Proxy 350, Akers 450, Johan Ross 666, Robothead 300, infected robot 500, Flesher 250.
 - Proxy, Flesher and infected robot hit for 45. NPCs need respawning after an update.
 
-Not ported: screen distortion, doors, the kill camera sequences.
+Not ported: screen distortion, doors, the robot's headlight and the kill camera sequences.
 
 ## Audio
 
@@ -165,7 +173,8 @@ Every `maps/**/*.hpm` is registered as a scene and built when it's loaded; nothi
 - `SomaDds` decodes DDS on the CPU so channels can be repacked. The complex shader reads one normal texture: hemi-octahedral normal in R/G and roughness in B. HPL's normal map and specular gloss (alpha, inverted) are combined into it. The Illumination map is used as the emission as-is (`F_SELF_ILLUM`, scaled by `IlluminationBrightness`, not multiplied by albedo).
 - Unused slots (AO, roughness, normal) are set explicitly; unset ones show the engine checkerboard. SOMA has no baked AO.
 - `Type="translucent"` (glass) is see-through at `GlassOpacity` (no refraction); materials with an Alpha unit (hair) are alpha-tested and two-sided at `AlphaCutoff`; decals blend by alpha.
-- 
+- Tunables at the top of the material code: `GlassOpacity`, `AlphaCutoff`. Untested in s&box.
+
 ## Map audio
 
 - Placed `Sound` objects loop at their position, as before.
@@ -200,7 +209,7 @@ Remade (from `agent_remade.hps`):
 | Aggressive enter | `Fade( 1.5f, 1f )` |
 | Search enter | `Fade( 1.5f, 1f )` |
 
-`SomaRemade` (in `Code/Script/`) adds `SomaEffects` itself and makes those calls.
+`SomaRemade` (in `Code/Script/`) adds `SomaEffects` itself and makes those calls. Untested in s&box. Eye point lights are not created yet.
 
 ## NPC lights and glow boost
 
@@ -218,6 +227,8 @@ Remade (from `agent_remade.hps`):
 - **Puppet (Akers/Proxy) walk loop**: the walk clip holds one ~1.9 s cycle, a pause, then a second burst. Looping clips now use the first cycle only (`SomaAnimMath.LoopPeriod`), and constant-key tails are trimmed. Check the log for "trimmed from".
 - **Lights**: NPC lights were created in the prefab factory and lost when the prefab was serialized. `SomaNpcLights` now stores its definitions as a `[Property] string[]` and builds the lights in `OnStart`.
 - **MeshScaleOffset** (Flesher 1.25, Puppet 1.215) scales the visible model only, not the collision capsule. Set `SomaNpcFactory.UseMeshScale = false` to turn it off.
+
+Nothing here has been run inside s&box. It was checked against your real DAE files with a console harness and stub compile only.
 
 ## Worker and Leviathan animation fixes (2026-12-27)
 

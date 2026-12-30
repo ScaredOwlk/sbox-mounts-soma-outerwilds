@@ -16,9 +16,11 @@ public sealed class Mount : GameMount
 	internal override IEnumerable<string> BundleFiles( BaseFileSystem files )
 	{
 		string root = $"{DataFolder}/StreamingAssets";
+		ReadMeshTable( files, $"{root}/StreamingAssetsTable.json" );
 		foreach ( var path in files.FindFile( root, "*", true ).Order( StringComparer.OrdinalIgnoreCase ) )
 		{
-			bool meshes = path.Contains( "/meshes/", StringComparison.OrdinalIgnoreCase );
+			// Every bundle of the table holds meshes: batched renderers, detail patches and decals among them.
+			bool meshes = MeshTable.ContainsKey( path ) || path.Contains( "/meshes/", StringComparison.OrdinalIgnoreCase );
 			bool other = path.Contains( "/textures/", StringComparison.OrdinalIgnoreCase ) || path.Contains( "/audio/", StringComparison.OrdinalIgnoreCase );
 			if ( !meshes && !other ) continue;
 			// The memories of the Ash Twin Project, hundreds of megabytes each, aren't needed here.
@@ -145,15 +147,62 @@ public sealed class Mount : GameMount
 		}
 	}
 
+	// The game lights in real time everywhere but the ship, whatever its lights are marked.
+	internal override bool LightsAreLive => true;
+
+	internal override bool PlaceEntity( SceneNode node ) => EntityData.Place( node );
+
+	/// <summary>An ordinary ghostbird, to borrow animations from.</summary>
+	ObjectRef donor;
+
+	/// <summary>The prisoner's own controller has no death, so it dies the way the others do.</summary>
+	internal override IEnumerable<AnimationData> MoreClips( SceneNode character )
+	{
+		if ( donor.IsNull || !IsPrisoner( character.ToString() ) ) return [];
+		return CharacterBuilder.Clips( SceneNode.Read( donor ), true )
+			.Where( c => c.Name.Contains( "Death", StringComparison.OrdinalIgnoreCase ) ).Select( c => c.Clip );
+	}
+
 	internal static bool IsPrisoner( string name ) => name?.Contains( "prisoner", StringComparison.OrdinalIgnoreCase ) == true;
 
-	internal override void AddExtras( MountContext context ) => EntityData.Register( this, context );
+	internal override void AddExtras( MountContext context )
+	{
+		EntityData.Register( this, context );
+		SolarSystem.Register( this, context );
+	}
+
+	sealed class MeshList
+	{
+		public sealed class Bundle
+		{
+			public string assetBundleName { get; set; }
+			public string[] meshNamesByID { get; set; }
+		}
+
+		public Bundle[] assetBundles { get; set; }
+	}
+
+	void ReadMeshTable( BaseFileSystem files, string path )
+	{
+		MeshTable.Clear();
+		if ( !files.FileExists( path ) )
+		{
+			Log.Warning( "No StreamingAssetsTable.json, so streamed meshes will be missing." );
+			return;
+		}
+		foreach ( var bundle in Json.Deserialize<MeshList>( files.ReadAllText( path ).TrimStart( '\uFEFF' ) ).assetBundles )
+			if ( bundle.meshNamesByID is { Length: > 0 } ) MeshTable[bundle.assetBundleName] = bundle.meshNamesByID;
+	}
+
+	/// <summary>The dream world's simulation is a second copy laid over it, which isn't wanted.</summary>
+	internal override bool IsUnwanted( SceneNode node ) => node.Name.Contains( "IP_SIM", StringComparison.OrdinalIgnoreCase );
 
 	/// <summary>Every ghostbird in the game becomes an NPC, named after the prefab it comes from.</summary>
 	internal override void OnModel( MountContext context, ObjectRef obj, string name, string parent, ModelLoader loader )
 	{
 		bool prisoner = IsPrisoner( name ) || IsPrisoner( parent );
 		if ( !loader.IsCharacter || !prisoner && !name.Contains( "ghostbird", StringComparison.OrdinalIgnoreCase ) ) return;
+		if ( !prisoner && donor.IsNull ) donor = obj;
 		FindArtifact( context, obj );
 		if ( !added.Add( loader.Path ) ) return;
 		var title = Pretty( parent?.Contains( "ghostbird", StringComparison.OrdinalIgnoreCase ) == true || IsPrisoner( parent ) ? parent : name );
@@ -174,6 +223,7 @@ public sealed class Mount : GameMount
 	protected override void Shutdown()
 	{
 		added.Clear();
+		donor = default;
 		ArtifactData.Clear();
 		EntityData.Clear();
 		ShipData.Clear();

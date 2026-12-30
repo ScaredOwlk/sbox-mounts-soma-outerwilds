@@ -32,41 +32,48 @@ internal abstract class PrefabLoader( string title ) : ResourceLoader<OverlordBa
 	}
 }
 
-internal sealed class CreaturePrefab( Asset asset, Role role, string title ) : PrefabLoader( title )
+internal sealed class CreaturePrefab( Asset asset, Role role, string title, Asset template = null ) : PrefabLoader( title )
 {
 	protected override string PreviewModel => Host.PathOf( asset );
 
 	protected override void Build( GameObject go )
 	{
 		var stats = Stats.For( role );
-		var agent = go.AddComponent<NavMeshAgent>();
-		agent.Height = stats.Height;
-		agent.Radius = stats.Height * 0.25f;
-		agent.MaxSpeed = stats.Speed;
-		agent.Acceleration = stats.Speed * 6;
-
-		var hull = go.AddComponent<CapsuleCollider>();
-		hull.Start = Vector3.Up * stats.Height * 0.25f;
-		hull.End = Vector3.Up * stats.Height * 0.75f;
-		hull.Radius = stats.Height * 0.25f;
-		hull.IsTrigger = true;
-
 		var visual = new GameObject( go, true, "Body" );
 		var model = asset is null ? null : Model.Load( Host.PathOf( asset ) );
+		SkinnedModelRenderer renderer = null;
+		float height = stats.Height;
 		if ( model is { IsError: false } && model.Bounds.Size.z > 1 )
 		{
-			var renderer = visual.AddComponent<SkinnedModelRenderer>();
+			// The model's own size: a gnome is small and a yeti is not.
+			renderer = visual.AddComponent<SkinnedModelRenderer>();
 			renderer.Model = model;
 			renderer.UseAnimGraph = false;
-			float scale = stats.Height / model.Bounds.Size.z;
-			visual.LocalScale = scale;
-			visual.LocalPosition = Vector3.Up * -model.Bounds.Mins.z * scale;
+			height = Math.Clamp( model.Bounds.Maxs.z, 16, 400 );
 		}
 		else
 		{
-			// No model was recognised for this role: a coloured capsule stands in.
-			Shape( visual, "models/dev/box.vmdl", Vector3.Up * stats.Height * 0.5f, new Vector3( stats.Height * 0.4f, stats.Height * 0.4f, stats.Height ), stats.Tint );
+			// No model was recognised for this role: a coloured box stands in.
+			Shape( visual, "models/dev/box.vmdl", Vector3.Up * height * 0.5f, new Vector3( height * 0.4f, height * 0.4f, height ), stats.Tint );
 		}
+		float radius = Math.Clamp( height * 0.22f, 6, 48 );
+
+		var hull = go.AddComponent<CapsuleCollider>();
+		hull.Start = Vector3.Up * radius;
+		hull.End = Vector3.Up * MathF.Max( height - radius, radius );
+		hull.Radius = radius;
+
+		var body = go.AddComponent<Rigidbody>();
+		body.Locking = new() { Roll = true, Pitch = true };
+		body.EnableImpactDamage = false;
+
+		var agent = go.AddComponent<NavMeshAgent>();
+		agent.Height = height;
+		agent.Radius = radius;
+		agent.Acceleration = stats.Speed * 6;
+		var navigation = go.AddComponent<NavigationLayer>();
+		navigation.RunSpeed = stats.Speed;
+		navigation.WalkSpeed = stats.Speed * 0.5f;
 
 		Creature creature = role switch
 		{
@@ -74,6 +81,14 @@ internal sealed class CreaturePrefab( Asset asset, Role role, string title ) : P
 			_ => go.AddComponent<Npc>()
 		};
 		creature.Setup( role, stats );
+		creature.Height = height;
+		creature.EyeHeight = height * 0.85f;
+		creature.DisplayName = go.Name;
+		creature.Renderer = renderer;
+		creature.PrefabPath = Path;
+		// Minions speak from the voice packs; everyone else from the actions their template names.
+		creature.Voice = role is Role.MinionBrown or Role.MinionRed or Role.MinionGreen or Role.MinionBlue && Host.MinionVoice.Count > 0
+			? Host.MinionVoice.ToList() : Host.VoiceOf( template ).ToList();
 		if ( creature is Npc npc && role == Role.Overlord )
 		{
 			npc.Sequel = Host.Sequel;

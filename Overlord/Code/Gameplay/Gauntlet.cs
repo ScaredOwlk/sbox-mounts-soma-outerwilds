@@ -7,6 +7,13 @@ public sealed class Gauntlet : BaseCombatWeapon
 	[Property] public float HoldTime { get; set; } = 0.35f;
 
 	TimeSince held;
+
+	/// <summary>A few of them answer, not the whole horde at once.</summary>
+	static void Answer( IEnumerable<Minion> minions, string tag )
+	{
+		foreach ( var minion in minions.OrderBy( _ => Game.Random.Int( 0, 1000 ) ).Take( 2 ) )
+			minion.Say( tag );
+	}
 	bool holding;
 
 	protected override void OnControl()
@@ -21,12 +28,14 @@ public sealed class Gauntlet : BaseCombatWeapon
 			point = Scene.NavMesh.GetClosestPoint( point ) ?? point;
 			foreach ( var minion in Minion.Of( Scene, master ).Where( m => !m.Dead ).ToList() )
 				minion.Charge( point );
+			Answer( Minion.Of( Scene, master ).Where( m => !m.Dead ), "charge" );
 		}
 
 		if ( Input.Pressed( "attack2" ) )
 		{
 			held = 0;
 			holding = true;
+			Answer( Minion.Of( Scene, master ).Where( m => !m.Dead && m.Order == Order.Charge ), "recall" );
 		}
 		if ( !holding ) return;
 		var away = Minion.Of( Scene, master ).Where( m => !m.Dead && m.Order == Order.Charge )

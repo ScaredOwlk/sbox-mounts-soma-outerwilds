@@ -142,7 +142,7 @@ internal sealed class ModelSource
 	/// <summary>The enabled renderers on an object, with their meshes.</summary>
 	public static IEnumerable<Part> PartsOf( GameMount mount, SceneNode node )
 	{
-		if ( mount.IsHidden( node.Layer ) ) yield break;
+		if ( mount.IsHidden( node.Layer ) || mount.IsUnwanted( node ) ) yield break;
 		foreach ( var component in node.Components )
 		{
 			if ( !IsRenderer( component ) ) continue;
@@ -156,7 +156,8 @@ internal sealed class ModelSource
 				reader.Reference();
 				mesh = reader.Reference();
 			}
-			if ( mesh.IsNull ) mesh = mount.StreamedMesh( node );
+			// A handle outranks what the object holds, which is at best a stand-in.
+			if ( mount.StreamedMesh( node ) is { IsNull: false } streamed ) mesh = streamed;
 			if ( !mesh.IsNull && mesh.Class == ClassId.Mesh ) yield return new( node, renderer, mesh );
 		}
 	}

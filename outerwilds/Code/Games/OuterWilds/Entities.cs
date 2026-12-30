@@ -391,6 +391,8 @@ internal static class EntityData
 		SingleCandle = "Prefab_IP_DreamCandle_Ground_Single", Totem = "Prefab_IP_GrappleTotem";
 
 	public static readonly Dictionary<string, List<ArtifactData.Node>> Prefabs = [];
+	/// <summary>The size of the copy that each prefab was read from.</summary>
+	static readonly Dictionary<string, Vector3> scales = [];
 	/// <summary>The materials of the parts that glow, from out to full, by prefab and object.</summary>
 	public static readonly Dictionary<string, string[]> Glows = [];
 	public const int GlowSteps = 8;
@@ -402,6 +404,7 @@ internal static class EntityData
 	public static void Clear()
 	{
 		Prefabs.Clear();
+		scales.Clear();
 		Glows.Clear();
 		Sounds.Clear();
 	}
@@ -413,10 +416,58 @@ internal static class EntityData
 		return end > 0 && name.EndsWith( ')' ) ? name[..end] : name;
 	}
 
+	/// <summary>A box around everything in a prefab, and the model that makes up the most of it.</summary>
+	public static BBox Bounds( string kind, out string preview )
+	{
+		var nodes = Prefabs[kind];
+		BBox? bounds = null;
+		var places = new Transform[nodes.Count];
+		preview = null;
+		float largest = 0;
+		for ( int i = 0; i < places.Length; i++ )
+		{
+			var node = nodes[i];
+			places[i] = node.Parent < 0 ? node.Local : places[node.Parent].ToWorld( node.Local );
+			if ( node.Model is null || Model.Load( node.Model ) is not { IsError: false } model ) continue;
+			var box = model.Bounds.Transform( places[i] );
+			bounds = bounds?.AddBBox( box ) ?? box;
+			if ( box.Size.Length > largest ) (largest, preview) = (box.Size.Length, node.Model);
+		}
+		return bounds ?? BBox.FromPositionAndSize( Vector3.Zero, 16 );
+	}
+
+	/// <summary>The working object, without the physics that a spawned one has.</summary>
+	public static GameObject Create( string kind, string title )
+	{
+		var root = new GameObject( true, title ) { NetworkMode = NetworkMode.Object };
+		LanternTarget target = kind == Totem ? root.AddComponent<GrappleTotem>() : root.AddComponent<DreamCandle>();
+		target.Kind = kind;
+		var bounds = Bounds( kind, out _ );
+		var collider = root.AddComponent<BoxCollider>();
+		collider.Center = bounds.Center;
+		collider.Scale = bounds.Size;
+		return root;
+	}
+
+	/// <summary>Puts a working candle or totem where a level has one. It stays fixed, as the level's did.</summary>
+	public static bool Place( SceneNode node )
+	{
+		var kind = Plain( node.Name );
+		if ( kind is not (SmallCandle or Candle or SingleCandle or Totem) || !Prefabs.ContainsKey( kind ) ) return false;
+		node.World.TryDecompose( out var place );
+		var root = Create( kind, node.Name );
+		var sample = scales.GetValueOrDefault( kind, Vector3.One );
+		// A part of a level has its nodes moved already.
+		root.WorldTransform = new( place.Position, place.Rotation,
+			new Vector3( place.Scale.x / sample.x, place.Scale.y / sample.y, place.Scale.z / sample.z ) );
+		return true;
+	}
+
 	/// <summary>Looks for one of each prefab among the objects of the levels.</summary>
 	static Dictionary<string, ObjectRef> FindPrefabs( GameMount mount )
 	{
 		var wanted = new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { SmallCandle, Candle, SingleCandle, Totem, ShipData.Name };
+		foreach ( var (name, _) in SimpleShipData.Kinds ) wanted.Add( name );
 		var found = new Dictionary<string, ObjectRef>();
 		var settings = mount.Data.File( "globalgamemanagers" ).All( ClassId.BuildSettings ).First().Open();
 		int levels = settings.Array( settings.String ).Length;
@@ -451,6 +502,11 @@ internal static class EntityData
 					ShipData.Register( mount, context, obj );
 					continue;
 				}
+				if ( SimpleShipData.Kinds.Any( k => k.Object == kind ) )
+				{
+					SimpleShipData.Register( mount, context, kind, obj );
+					continue;
+				}
 				Read( mount, context, kind, SceneNode.Read( obj ) );
 			}
 			catch ( Exception e )
@@ -478,6 +534,7 @@ internal static class EntityData
 		var folder = $"entities/{Title( kind ).ToLowerInvariant().Replace( ' ', '_' )}";
 		var lower = ModelSource.LowerLods( root );
 		root.World.TryDecompose( out var size );
+		scales[kind] = size.Scale;
 
 		static SceneNode Animated( SceneNode node ) =>
 			node.Component( ClassId.Animator ) is { IsNull: false } animator && !AnimatorData.Read( animator ).Controller.IsNull
@@ -556,7 +613,7 @@ internal sealed class EntityPartLoader( ObjectRef obj ) : ResourceLoader<GameMou
 				reader.Reference();
 				source = reader.Reference();
 			}
-			if ( source.IsNull ) source = Host.StreamedMesh( node );
+			if ( Host.StreamedMesh( node ) is { IsNull: false } streamed ) source = streamed;
 			if ( source.IsNull || source.Class != ClassId.Mesh ) continue;
 
 			// A level bakes its still objects into shared meshes, in the space of the batch.
@@ -604,34 +661,15 @@ internal sealed class EntityPrefab( string kind, string title ) : ResourceLoader
 
 	protected override object Load()
 	{
-		var nodes = EntityData.Prefabs[kind];
-		BBox? bounds = null;
-		var places = new Transform[nodes.Count];
-		string preview = null;
-		float largest = 0;
-		for ( int i = 0; i < places.Length; i++ )
-		{
-			var node = nodes[i];
-			places[i] = node.Parent < 0 ? node.Local : places[node.Parent].ToWorld( node.Local );
-			if ( node.Model is null || Model.Load( node.Model ) is not { IsError: false } model ) continue;
-			var box = model.Bounds.Transform( places[i] );
-			bounds = bounds?.AddBBox( box ) ?? box;
-			if ( box.Size.Length > largest ) (largest, preview) = (box.Size.Length, node.Model);
-		}
+		EntityData.Bounds( kind, out var preview );
 
 		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", title ).WithMetadata( "Group", Host.Title );
 		if ( preview is not null ) builder.WithMetadata( "PreviewModel", preview );
 		using ( builder.Scope() )
 		{
 			Game.ActiveScene.Enabled = false;
-			var root = new GameObject( true, title ) { NetworkMode = NetworkMode.Object };
+			var root = EntityData.Create( kind, title );
 			root.Tags.Add( "removable" );
-			LanternTarget target = kind == EntityData.Totem ? root.AddComponent<GrappleTotem>() : root.AddComponent<DreamCandle>();
-			target.Kind = kind;
-			var all = bounds ?? BBox.FromPositionAndSize( Vector3.Zero, 16 );
-			var collider = root.AddComponent<BoxCollider>();
-			collider.Center = all.Center;
-			collider.Scale = all.Size;
 			// They fall, and the physics gun can move them. A totem is heavy enough to stay put when walked into.
 			var body = root.AddComponent<Rigidbody>();
 			if ( kind == EntityData.Totem ) body.MassOverride = 500;

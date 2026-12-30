@@ -5,7 +5,7 @@ using System.Text;
 
 namespace OverlordMount.Formats;
 
-public enum AssetKind { Other, Model, Mesh, Animation, Material, Texture, CubeMap }
+public enum AssetKind { Other, Model, Mesh, Animation, Material, Texture, CubeMap, Sound }
 
 public sealed record Asset( Pack Pack, string Chunk, string Name, uint Flag, long Start, long End )
 {
@@ -13,7 +13,8 @@ public sealed record Asset( Pack Pack, string Chunk, string Name, uint Flag, lon
 	public byte Class1 => (byte)(Flag >> 8);
 	public byte Class2 => (byte)(Flag >> 16);
 
-	public AssetKind Kind => Class1 == 6 && Class2 == 65 ? AssetKind.Material
+	public AssetKind Kind => Class0 == 0 && Class1 == 0 && Class2 == 161 ? AssetKind.Sound
+		: Class1 == 6 && Class2 == 65 ? AssetKind.Material
 		: (Class1 != 0 || Class2 != 65) ? AssetKind.Other
 		: Class0 switch { 75 => AssetKind.Model, 53 => AssetKind.Mesh, 5 => AssetKind.Animation, 61 => AssetKind.Texture, 153 => AssetKind.CubeMap, _ => AssetKind.Other };
 }
@@ -32,6 +33,15 @@ public sealed class Pack
 	Pack( string path, Func<string, Stream> open ) { Path = path; this.open = open; }
 
 	public Source Open() => new( open( Path ) );
+
+	/// <summary>The top level list: text tables, the particle map and the game's own settings live here.</summary>
+	public static ListNode Top( Source s )
+	{
+		long end = s.Length;
+		var tail = s.Read( end - 16, 8 );
+		if ( BitConverter.ToUInt32( tail, 0 ) == 0xDEADBEEF && BitConverter.ToUInt32( tail, 4 ) == 0xFEEDDEAF ) end -= 16;
+		return ListNode.Parse( s, 176, end ) ?? throw new InvalidDataException( "Malformed top list" );
+	}
 
 	/// <summary>A record as a source of its own, so loaders never hold a whole pack in memory.</summary>
 	public static (Source Source, ListNode List) Load( Asset asset )
@@ -53,10 +63,7 @@ public sealed class Pack
 		var title = Encoding.Latin1.GetString( s.Read( 16, 160 ) );
 		pack.Title = title.Split( '\0' )[0];
 
-		long end = s.Length;
-		var tail = s.Read( end - 16, 8 );
-		if ( BitConverter.ToUInt32( tail, 0 ) == 0xDEADBEEF && BitConverter.ToUInt32( tail, 4 ) == 0xFEEDDEAF ) end -= 16;
-		var top = ListNode.Parse( s, 176, end ) ?? throw new InvalidDataException( "Malformed top list" );
+		var top = Top( s );
 
 		foreach ( var item in top.Entries )
 		{
@@ -92,6 +99,36 @@ public sealed class Library
 	public readonly List<Pack> Packs = new();
 	public readonly List<string> Errors = new();
 	readonly Dictionary<string, List<Asset>> chunks = new( StringComparer.OrdinalIgnoreCase );
+
+	Dictionary<string, List<Asset>> animations;
+
+	/// <summary>Every animation of a namespace, whatever pack it is in.</summary>
+	public IReadOnlyList<Asset> Animations( string space )
+	{
+		lock ( chunks )
+		{
+			if ( animations is null )
+			{
+				animations = new( StringComparer.OrdinalIgnoreCase );
+				foreach ( var pack in Packs )
+					foreach ( var a in pack.Assets )
+					{
+						if ( a.Kind != AssetKind.Animation ) continue;
+						var key = Namespace( a.Chunk );
+						if ( !animations.TryGetValue( key, out var list ) ) animations[key] = list = new();
+						list.Add( a );
+					}
+			}
+			return animations.TryGetValue( space, out var found ) ? found : Array.Empty<Asset>();
+		}
+	}
+
+	/// <summary>"MINION" out of "[MINION]OBJ\50".</summary>
+	public static string Namespace( string chunk )
+	{
+		int close = chunk.IndexOf( ']' );
+		return chunk.StartsWith( '[' ) && close > 0 ? chunk[1..close] : "";
+	}
 
 	public void Add( string path, Func<string, Stream> open )
 	{

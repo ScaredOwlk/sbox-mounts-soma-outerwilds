@@ -18,7 +18,7 @@ public abstract class GameMount : BaseGameMount
 	readonly Dictionary<(ObjectRef, ObjectRef), Texture> blended = [];
 	readonly Dictionary<(string, ObjectRef, float, float), Texture> derived = [];
 
-	/// <summary>The meshes in bundles, by the bundle and the name of the asset.</summary>
+	/// <summary>The meshes in bundles, by the path of the asset.</summary>
 	internal readonly Dictionary<string, ObjectRef> StreamedMeshes = new( StringComparer.OrdinalIgnoreCase );
 	Lazy<Dictionary<ObjectRef, string>> shaders;
 
@@ -40,6 +40,7 @@ public abstract class GameMount : BaseGameMount
 		blended.Clear();
 		derived.Clear();
 		StreamedMeshes.Clear();
+		MeshTable.Clear();
 	}
 
 	protected override Task Mount( MountContext context )
@@ -195,37 +196,43 @@ public abstract class GameMount : BaseGameMount
 				var path = reader.String();
 				reader.Skip( 8 ); // preload range
 				var asset = reader.Reference();
-				if ( asset.Class == ClassId.Mesh ) StreamedMeshes[$"{name}/{Path.GetFileNameWithoutExtension( path )}"] = asset;
+				if ( asset.Class == ClassId.Mesh ) StreamedMeshes[path] = asset;
 			}
 		}
 	}
 
-	/// <summary>The mesh a streaming handle on this object loads, named after the object with its colons made underscores.</summary>
+	/// <summary>The mesh names of each bundle, in the order that handles count them.</summary>
+	internal readonly Dictionary<string, string[]> MeshTable = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// The mesh that a streaming handle on this object stands for. A handle holds the name of a bundle and a number, which
+	/// the game's table turns into the path of a mesh.
+	/// </summary>
 	internal ObjectRef StreamedMesh( SceneNode node )
 	{
-		if ( StreamedMeshes.Count == 0 ) return default;
+		if ( MeshTable.Count == 0 ) return default;
 		foreach ( var component in node.Components )
-			// Effects such as the dream simulation's overlays are skipped, they'd cover the real mesh.
-			if ( component.Class == ClassId.MonoBehaviour && MeshBundleOf( component ) is { } bundle && !bundle.EndsWith( "/effects", StringComparison.OrdinalIgnoreCase )
-				&& StreamedMeshes.TryGetValue( $"{bundle}/{node.Name.Replace( ':', '_' )}", out var mesh ) )
-				return mesh;
+		{
+			if ( component.Class != ClassId.MonoBehaviour ) continue;
+			if ( HandleName( component ) is { } name && StreamedMeshes.TryGetValue( name, out var mesh ) ) return mesh;
+		}
 		return default;
 	}
 
-	/// <summary>The handle's fields aren't known here, but one of its strings names a bundle of meshes.</summary>
-	static string MeshBundleOf( ObjectRef handle )
+	/// <summary>The path of a handle's mesh. The bundle's name is looked for, as it is what tells a handle from other scripts.</summary>
+	string HandleName( ObjectRef handle )
 	{
 		var data = handle.Open().RemainingData;
-		for ( int i = 0; i + 4 < data.Length; i++ )
+		for ( int i = 0; i + 8 <= data.Length; i += 4 )
 		{
 			int length = BinaryPrimitives.ReadInt32LittleEndian( data[i..] );
 			if ( length < 8 || length > 120 || i + 4 + length > data.Length ) continue;
-			var text = data[(i + 4)..(i + 4 + length)];
-			bool printable = true;
-			foreach ( var c in text ) printable &= c >= ' ' && c <= '~';
-			if ( !printable ) continue;
-			var name = System.Text.Encoding.ASCII.GetString( text );
-			if ( name.Contains( "/meshes/" ) ) return name;
+			var text = data.Slice( i + 4, length );
+			if ( text.IndexOf( (byte)'/' ) < 0 || !MeshTable.TryGetValue( System.Text.Encoding.ASCII.GetString( text ), out var names ) ) continue;
+			int after = i + 4 + ((length + 3) & ~3);
+			if ( after + 4 > data.Length ) return null;
+			int index = BinaryPrimitives.ReadInt32LittleEndian( data[after..] );
+			return (uint)index < (uint)names.Length ? names[index] : null;
 		}
 		return null;
 	}
@@ -247,6 +254,18 @@ public abstract class GameMount : BaseGameMount
 	/// <summary>The sound an event means: the clip it points at, or else one with the name it gives.</summary>
 	/// <summary>For a game to list things of its own.</summary>
 	internal virtual void AddExtras( MountContext context ) { }
+
+	/// <summary>A texture by its name, if the game has one.</summary>
+	internal ObjectRef TextureNamed( string name ) => realTextures.GetValueOrDefault( name );
+
+	/// <summary>Puts something that works where a level has a still copy of it. Returns whether it did.</summary>
+	internal virtual bool PlaceEntity( SceneNode node ) => false;
+
+	/// <summary>Objects that are left out wherever they turn up, along with what hangs from them.</summary>
+	internal virtual bool IsUnwanted( SceneNode node ) => false;
+
+	/// <summary>Whether the lights that Unity would bake are still wanted as lamps.</summary>
+	internal virtual bool LightsAreLive => false;
 
 	/// <summary>Called once everything is listed.</summary>
 	internal virtual void OnMounted() { }

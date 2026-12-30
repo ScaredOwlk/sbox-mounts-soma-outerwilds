@@ -1,3 +1,5 @@
+global using Sandbox.Npcs;
+global using Sandbox.Npcs.Layers;
 global using Sandbox;
 global using Sandbox.Mounting;
 global using OverlordMount.Formats;

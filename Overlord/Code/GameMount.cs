@@ -14,7 +14,7 @@ public sealed class Overlord2Game : OverlordBaseMount
 	protected override long[] AppIds => [12810];
 }
 
-public abstract class OverlordBaseMount : BaseGameMount
+public abstract partial class OverlordBaseMount : BaseGameMount
 {
 	protected abstract long[] AppIds { get; }
 	public override long? SteamAppId => AppIds[0];
@@ -49,6 +49,9 @@ public abstract class OverlordBaseMount : BaseGameMount
 			else if ( extension == ".omp" ) maps.Add( file );
 		}
 		foreach ( var error in Library.Errors ) Log.Warning( error );
+
+		AddSounds( context );
+		AddEffects( context );
 
 		var models = new List<(Asset Asset, string Path, Role Role)>();
 		foreach ( var pack in Library.Packs )
@@ -116,19 +119,20 @@ public abstract class OverlordBaseMount : BaseGameMount
 		{
 			var title = RoleTitle( role );
 			var wanted = role == Role.Overlord ? "Overlord" : $"{role.ToString()[6..]} Minion";
-			var best = found.Where( t => t.Name.Equals( wanted, StringComparison.OrdinalIgnoreCase ) ).Select( ModelOf ).FirstOrDefault( m => m is not null )
+			var template = found.FirstOrDefault( t => t.Name.Equals( wanted, StringComparison.OrdinalIgnoreCase ) && ModelOf( t ) is not null );
+			var best = (template is null ? null : ModelOf( template ))
 				?? models.Where( m => m.Role == role ).Select( m => m.Asset ).OrderBy( a => Catalog.Rank( a.Name ) ).ThenBy( a => a.Name.Length ).FirstOrDefault();
-			AddPrefab( context, RolePath( role ), new CreaturePrefab( best, role, title ), "npc" );
+			AddPrefab( context, RolePath( role ), new CreaturePrefab( best, role, title, template?.Asset ), "npc" );
 			if ( best is not null ) prefabs.TryAdd( best, PrefabPath( role ) );
 		}
 
 		var candidates = found.Where( t => t.Family == 64 && !Catalog.Hidden( t.Name ) )
-			.Select( t => (Asset: ModelOf( t ), t.Name) ).ToList();
-		if ( candidates.Count == 0 ) candidates = models.Select( m => (m.Asset, m.Asset.Name) ).ToList();
+			.Select( t => (Asset: ModelOf( t ), t.Name, Template: t.Asset) ).ToList();
+		if ( candidates.Count == 0 ) candidates = models.Select( m => (m.Asset, m.Asset.Name, Template: (Asset)null) ).ToList();
 
 		var used = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		var titles = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
-		foreach ( var (asset, name) in candidates.OrderBy( c => c.Name, StringComparer.OrdinalIgnoreCase ) )
+		foreach ( var (asset, name, template) in candidates.OrderBy( c => c.Name, StringComparer.OrdinalIgnoreCase ) )
 		{
 			if ( asset is null || prefabs.ContainsKey( asset ) || !titles.Add( name ) ) continue;
 			var role = Catalog.RoleOf( name, asset.Chunk );
@@ -137,7 +141,7 @@ public abstract class OverlordBaseMount : BaseGameMount
 			if ( role == Role.Unknown ) role = Role.Enemy;
 			var path = $"creatures/{role.ToString().ToLowerInvariant()}/{Clean( name )}";
 			for ( int i = 2; !used.Add( path ); i++ ) path = $"creatures/{role.ToString().ToLowerInvariant()}/{Clean( name )}_{i}";
-			AddPrefab( context, path, new CreaturePrefab( asset, role, name ), "npc" );
+			AddPrefab( context, path, new CreaturePrefab( asset, role, name, template ), "npc" );
 			prefabs[asset] = $"mount://{Ident}/{path}.prefab";
 		}
 	}
@@ -154,6 +158,11 @@ public abstract class OverlordBaseMount : BaseGameMount
 		flatNormal = white = null;
 		prefabs.Clear();
 		taken.Clear();
+		sounds.Clear();
+		minionVoice.Clear();
+		actions.Clear();
+		effects.Clear();
+		links.Clear();
 	}
 
 	readonly HashSet<string> taken = new( StringComparer.OrdinalIgnoreCase );
@@ -222,6 +231,51 @@ public abstract class OverlordBaseMount : BaseGameMount
 				Log.Warning( $"Normal map {asset.Name}: {e.Message}" );
 				return normals[asset] = flat;
 			}
+		}
+	}
+
+	readonly Dictionary<(Asset, int), Material> ground = new();
+
+	/// <summary>A terrain material from an atlas tile, or from a whole cliff texture when <paramref name="tile"/> is negative.</summary>
+	internal Material GroundMaterial( Asset colour, Asset normal, int tile )
+	{
+		if ( colour is null ) return null;
+		lock ( materials )
+		{
+			if ( ground.TryGetValue( (colour, tile), out var cached ) ) return cached;
+			var name = $"{PathOf( colour )}.ground{tile}";
+			Texture Make( TextureData data, string suffix ) => Texture.Create( data.Width, data.Height ).WithName( name + suffix ).WithData( data.Rgba ).WithMips().Finish();
+			TextureData Cut( Asset asset )
+			{
+				var data = Formats.Surface.Texture( asset );
+				return tile < 0 ? data : GroundSet.Tile( data, tile );
+			}
+
+			var material = Material.Create( name + ".vmat", "shaders/complex.shader" );
+			var picture = Cut( colour );
+			// The alpha of ground pictures is not coverage.
+			for ( int i = 3; i < picture.Rgba.Length; i += 4 ) picture.Rgba[i] = 255;
+			material.Set( "g_tColor", Make( picture, "" ) );
+			Texture bumps = null;
+			try { if ( normal is not null ) bumps = Make( Formats.Surface.Normals( Cut( normal ) ), ".normal" ); }
+			catch ( Exception e ) { Log.Warning( $"Ground normal map {normal.Name}: {e.Message}" ); }
+			material.Set( "g_tNormal", bumps ?? (flatNormal ??= Solid( "flat_normal", 128, 128, 255 )) );
+			material.Set( "g_tAmbientOcclusion", white ??= Solid( "white", 255, 255, 255 ) );
+			return ground[(colour, tile)] = material;
+		}
+	}
+
+	/// <summary>A material for a page of blended ground cells.</summary>
+	internal Material PageMaterial( string name, TextureData colour, TextureData normal )
+	{
+		lock ( materials )
+		{
+			Texture Make( TextureData data, string suffix ) => Texture.Create( data.Width, data.Height ).WithName( name + suffix ).WithData( data.Rgba ).WithMips().Finish();
+			var material = Material.Create( name + ".vmat", "shaders/complex.shader" );
+			material.Set( "g_tColor", Make( colour, "" ) );
+			material.Set( "g_tNormal", normal is null ? flatNormal ??= Solid( "flat_normal", 128, 128, 255 ) : Make( normal, ".normal" ) );
+			material.Set( "g_tAmbientOcclusion", white ??= Solid( "white", 255, 255, 255 ) );
+			return material;
 		}
 	}
 

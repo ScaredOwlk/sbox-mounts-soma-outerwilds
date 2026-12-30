@@ -11,18 +11,29 @@ internal static class ShipData
 	public readonly record struct Lamp( string Name, Transform Place, LightData Light );
 	/// <summary>A thruster's flame, the way it pushes the ship, and how long its mesh is.</summary>
 	public readonly record struct Flame( Transform Place, string Model, Vector3 Push, float Length, string Material );
-	public static readonly List<Flame> Flames = [];
 
-	public static string Body, Hatch;
+	/// <summary>The parts it's drawn in. Those after the cabin come off when it blows up, apart from the suit.</summary>
+	public static readonly string[] Pieces = ["cabin", "cockpit", "engine", "supplies", "gear_front", "gear_left", "gear_right", "suit", "hatch"];
+
+	public static readonly Dictionary<string, string> Models = [];
+	/// <summary>All of it at once, which is what the spawn menu measures.</summary>
+	public static string Preview;
+	/// <summary>Where the reactor is mended from.</summary>
+	public static Vector3 Reactor;
+	/// <summary>Collision for the whole ship, and for what is left of it.</summary>
+	public static string Hull, Wreck;
 	public static readonly List<Lamp> Lamps = [];
+	public static readonly List<Flame> Flames = [];
+	public static string Blast, BlastMaterial;
+	public static float BlastSize;
+	/// <summary>Each material with its baked light, and the same without it.</summary>
+	public static readonly List<(string Lit, string Dark)> Baked = [];
+	public static readonly Dictionary<ObjectRef, string> Materials = [];
 	/// <summary>Where the pivot is, how the hatch is turned when shut, and which way it swings to open.</summary>
 	public static Transform HatchShut;
 	public static float HatchSwing = 180;
-	/// <summary>The middle of the closed hatch and its size.</summary>
-	public static Vector3 HatchCentre, HatchSize, Seat;
-	public static BBox Bounds;
+	public static Vector3 HatchCentre, HatchSize, Seat, Suit, Cabinet;
 	public static readonly Dictionary<string, string> Sounds = [];
-	public static readonly Dictionary<ObjectRef, string> Materials = [];
 
 	/// <summary>Words that the clip for each cue has in its name, best first.</summary>
 	static readonly (string Cue, string[][] Words)[] cues =
@@ -36,14 +47,19 @@ internal static class ShipData
 		("hatchopen", [["hatchopen"], ["hatch", "open"]]), ("hatchclose", [["hatchclose"], ["hatch", "close"]]),
 		("impactlight", [["shipimpact", "nodamage"], ["ship", "impact"]]),
 		("impactdamage", [["shipimpact", "lightdamage"], ["ship", "impact", "damage"], ["ship", "impact"]]),
-		("impactheavy", [["shipimpact", "heavydamage"], ["ship", "impact", "heavy"], ["ship", "impact"]])
+		("impactheavy", [["shipimpact", "heavydamage"], ["ship", "impact", "heavy"], ["ship", "impact"]]),
+		("explode", [["shipexplosion"], ["ship", "explo"]]),
+		("suit", [["suitup"], ["suit", "on"]]), ("heal", [["medkit"], ["heal"]])
 	];
 
 	public static void Clear()
 	{
-		(Body, Hatch) = (null, null);
+		Models.Clear();
+		(Hull, Wreck, Blast, BlastMaterial) = (null, null, null, null);
 		Lamps.Clear();
 		Flames.Clear();
+		Baked.Clear();
+		Materials.Clear();
 		Sounds.Clear();
 	}
 
@@ -59,9 +75,10 @@ internal static class ShipData
 		}
 	}
 
-	static bool Under( SceneNode node, params string[] words )
+	/// <summary>Whether an object, or one between it and the root, has any of the words in its name.</summary>
+	public static bool Under( SceneNode node, SceneNode root, params string[] words )
 	{
-		for ( ; node?.Parent is not null; node = node.Parent )
+		for ( ; node is not null && node.Object != root.Object; node = node.Parent )
 			if ( words.Any( w => node.Name.Contains( w, StringComparison.OrdinalIgnoreCase ) ) ) return true;
 		return false;
 	}
@@ -71,27 +88,50 @@ internal static class ShipData
 	{
 		yield return node;
 		foreach ( var child in node.Children )
-			if ( child.IsActive || child.Name.Contains( "Light", StringComparison.Ordinal ) )
+			if ( child.IsActive )
 				foreach ( var below in All( child ) ) yield return below;
 	}
 
-	public static bool Drawn( SceneNode node ) => !Under( node, "ShockLayer", "Shadowcaster", "DamageEffect", "DamageDecal", "DamageIndicator", "_Damaged",
+	public static IEnumerable<SceneNode> Everything( SceneNode node ) => node.Children.SelectMany( Everything ).Prepend( node );
+
+	public static bool Drawn( SceneNode node, SceneNode root ) => !Under( node, root, "ShockLayer", "Shadowcaster", "DamageEffect", "DamageDecal", "DamageIndicator", "_Damaged",
 		"Stencil", "ThrusterWash", "Effects_", "Explosion", "Proxy", "PlaneOffset", "BeamVolume", "Collision", "Colliders", "Volumes", "ShipDetector", "TractorBeam",
 		"Canvas", "Minimap", "Marker", "LockOn", "Vignette", "Splash", "SpawnRoot", "ShipThrustIndicator" );
 
-	/// <summary>Screen effects and map icons are far bigger or further out than any part of the ship.</summary>
-	public static bool Fits( BBox box ) => Math.Max( box.Size.x, Math.Max( box.Size.y, box.Size.z ) ) < 16 * Meter && box.Center.Length < 10 * Meter;
+	public static bool Solid( SceneNode node, SceneNode root ) => !Under( node, root, "ExteriorOnly", "Hatch_Collision", "Volumes", "Trigger", "Effects_", "Repair", "ShipDetector" );
 
-	public static bool Solid( SceneNode node ) => !Under( node, "ExteriorOnly", "Hatch_Collision", "Volumes", "Trigger", "Effects_", "Repair", "ShipDetector" );
+	/// <summary>Which of the pieces an object is part of.</summary>
+	public static string Piece( SceneNode node, SceneNode root )
+	{
+		if ( Under( node, root, "HatchPivot" ) ) return "hatch";
+		if ( Under( node, root, "PlayerSuit_Hanging", "ProbeLauncherChassis", "Props_HEA_Probe_STATIC" ) ) return "suit";
+		if ( Under( node, root, "LandingGear_Front" ) ) return "gear_front";
+		if ( Under( node, root, "LandingGear_Left" ) ) return "gear_left";
+		if ( Under( node, root, "LandingGear_Right" ) ) return "gear_right";
+		if ( Under( node, root, "Module_Cockpit" ) ) return "cockpit";
+		if ( Under( node, root, "Module_Engine" ) ) return "engine";
+		return Under( node, root, "Module_Supplies" ) ? "supplies" : "cabin";
+	}
 
-	static Vector3 Middle( SceneNode node, Matrix4x4 place, MeshData mesh, out Vector3 size )
+	static Vector3 BoxMiddle( Matrix4x4 place, MeshData mesh, out Vector3 size )
 	{
 		var box = BBox.FromPoints( mesh.Positions.Select( p => place.Transform( Space.Position( p ) ) ) );
 		size = box.Size;
 		return box.Center;
 	}
 
-	static IEnumerable<SceneNode> Everything( SceneNode node ) => node.Children.SelectMany( Everything ).Prepend( node );
+	/// <summary>The mesh an object draws, whichever kind of renderer it has.</summary>
+	public static ObjectRef MeshOf( GameMount mount, SceneNode node, RendererData renderer )
+	{
+		var source = renderer.SkinnedMesh;
+		if ( renderer.Self.Class == ClassId.MeshRenderer && node.Component( ClassId.MeshFilter ) is { IsNull: false } filter )
+		{
+			var reader = filter.Open();
+			reader.Reference();
+			source = reader.Reference();
+		}
+		return mount.StreamedMesh( node ) is { IsNull: false } streamed ? streamed : source;
+	}
 
 	/// <summary>
 	/// Each flame hangs under an object named for the way it pushes. The game keeps them at no size until they fire, so
@@ -106,6 +146,8 @@ internal static class ShipData
 			var way = ways.FirstOrDefault( w => thruster.Name.StartsWith( w.Word, StringComparison.OrdinalIgnoreCase ) );
 			var part = EntityPartLoader.Renderers( node ).FirstOrDefault();
 			if ( way.Word is null || part is null || part.Materials.Length == 0 ) continue;
+			var asset = MeshOf( mount, node, part );
+			if ( asset.IsNull ) continue;
 
 			var reader = node.Component( ClassId.Transform ).Open();
 			reader.Skip( 12 ); // owner
@@ -113,13 +155,6 @@ internal static class ShipData
 			var position = Space.Position( reader.Vector3() );
 			(thruster.RelativeTo( root ) * scale).TryDecompose( out var parent );
 			var place = new Transform( parent.Position, parent.Rotation ).ToWorld( new Transform( position, rotation ) );
-
-			var filter = node.Component( ClassId.MeshFilter );
-			if ( filter.IsNull ) continue;
-			var mesh = filter.Open();
-			mesh.Reference();
-			var asset = mesh.Reference();
-			if ( asset.IsNull ) continue;
 			var box = BBox.FromPoints( new MeshData( mount.Data, asset ).Positions.Select( p => Space.Position( p ) ) );
 
 			var model = new EntityPartLoader( node.Object );
@@ -142,60 +177,86 @@ internal static class ShipData
 			(node.RelativeTo( root ) * scale).TryDecompose( out var t );
 			return new( t.Position, t.Rotation );
 		}
+		Vector3 PointOf( string name, Vector3 otherwise ) => Everything( root ).FirstOrDefault( n => n.Name == name ) is { } found ? Place( found ).Position : otherwise;
 
 		FindFlames( mount, context, root, scale );
 
-		foreach ( var node in nodes )
+		// Every lamp the ship has. The level leaves most of them switched off until there's power.
+		foreach ( var node in Everything( root ) )
 		{
-			if ( node.Component( ClassId.Light ) is not { IsNull: false } component || Under( node, "Damage", "Indicator", "Alarm", "TractorBeam", "Effects_" ) ) continue;
+			if ( node.Component( ClassId.Light ) is not { IsNull: false } component
+				|| Under( node, root, "Damage", "Indicator", "Alarm", "TractorBeam", "Effects_", "ShipThrustIndicator", "Minimap", "Marker", "Canvas", "Splash", "ThrusterFlame", "Reactor" ) ) continue;
 			var light = LightData.Read( component );
-			bool headlight = node.Name is "SpotLight_HEA_Headlights" or "SpotLight_HEA_Landinglight";
-			if ( headlight || light.IsEnabled && node.IsActive && light.Intensity > 0 ) Lamps.Add( new( node.Name, Place( node ), light ) );
+			if ( light.Intensity > 0 && light.Range > 0 ) Lamps.Add( new( node.Name, Place( node ), light ) );
 		}
 
-		Seat = nodes.FirstOrDefault( n => n.Name == "CockpitAttachPoint" ) is { } seat ? Place( seat ).Position : Vector3.Up * Meter;
+		Seat = PointOf( "CockpitAttachPoint", Vector3.Up * Meter );
+		Reactor = PointOf( "ReactorComponent", Seat );
+		Suit = PointOf( "PlayerSuit_Jacket", default );
+		Cabinet = PointOf( "PlayerRecoveryPoint", Suit );
 
-		// The ship's materials are made again, for its glass and its whole-ship occlusion.
-		var materials = new Dictionary<ObjectRef, ResourceLoader<GameMount>>();
+		// The ship's materials are made again, for its glass and its baked maps.
+		int made = 0;
 		foreach ( var node in Everything( root ) )
 			foreach ( var renderer in EntityPartLoader.Renderers( node ) )
 				foreach ( var material in renderer.Materials )
-					if ( !material.IsNull && !materials.ContainsKey( material ) )
-					{
-						var made = new ShipMaterialLoader( material );
-						context.Add( ResourceType.Material, $"entities/ship/material_{materials.Count}.vmat", made );
-						materials[material] = made;
-					}
-		Materials.Clear();
-		foreach ( var (material, made) in materials ) Materials[material] = made.Path;
-
-		var body = new ShipModelLoader( obj, false );
-		context.Add( ResourceType.Model, "entities/ship/body.vmdl", body );
-		Body = body.Path;
+				{
+					if ( material.IsNull || Materials.ContainsKey( material ) ) continue;
+					var lit = new ShipMaterialLoader( material, true );
+					context.Add( ResourceType.Material, $"entities/ship/material_{made}.vmat", lit );
+					var dark = new ShipMaterialLoader( material, false );
+					context.Add( ResourceType.Material, $"entities/ship/material_{made}_dark.vmat", dark );
+					Materials[material] = lit.Path;
+					Baked.Add( (lit.Path, dark.Path) );
+					made++;
+				}
 
 		var pivot = nodes.FirstOrDefault( n => n.Name == "HatchPivot" );
+		foreach ( var piece in Pieces )
+		{
+			// The hatch turns, so it's made in the space of its pivot.
+			var from = piece == "hatch" ? pivot : root;
+			if ( from is null ) continue;
+			var loader = new ShipModelLoader( obj, piece, piece != "suit" && piece != "hatch" );
+			context.Add( ResourceType.Model, $"entities/ship/{piece}.vmdl", loader );
+			Models[piece] = loader.Path;
+		}
+		var all = new ShipModelLoader( obj, "all", false );
+		context.Add( ResourceType.Model, "entities/ship/preview.vmdl", all );
+		Preview = all.Path;
+		var hull = new ShipModelLoader( obj, null, true );
+		context.Add( ResourceType.Model, "entities/ship/hull.vmdl", hull );
+		Hull = hull.Path;
+		Wreck = Models["cabin"];
+
+		if ( Everything( root ).FirstOrDefault( n => n.Name == "Explosion_Ship" ) is { } blast && EntityPartLoader.Renderers( blast ).FirstOrDefault() is { Materials.Length: > 0 } fire )
+		{
+			var model = new EntityPartLoader( blast.Object );
+			context.Add( ResourceType.Model, "entities/ship/blast.vmdl", model );
+			var glow = new FlameMaterialLoader( fire.Materials[0] );
+			context.Add( ResourceType.Material, "entities/ship/blast.vmat", glow );
+			(Blast, BlastMaterial) = (model.Path, glow.Path);
+			var asset = MeshOf( mount, blast, fire );
+			var box = asset.IsNull ? default : BBox.FromPoints( new MeshData( mount.Data, asset ).Positions.Select( p => Space.Position( p ) ) );
+			BlastSize = Math.Max( box.Size.Length, 1 );
+		}
+
 		var shut = nodes.FirstOrDefault( n => n.Name == "Hatch_Collision_Closed" );
 		if ( pivot is not null )
 		{
-			var loader = new ShipModelLoader( pivot.Object, true );
-			context.Add( ResourceType.Model, "entities/ship/hatch.vmdl", loader );
-			Hatch = loader.Path;
 			HatchShut = Place( pivot );
-			HatchSwing = 180;
-			HatchCentre = HatchShut.Position;
-			HatchSize = new( 2 * Meter, 2 * Meter, Meter / 4 );
+			(HatchSwing, HatchCentre, HatchSize) = (180, HatchShut.Position, new( 2 * Meter, 2 * Meter, Meter / 4 ));
 		}
-
 		var meshPart = shut?.Component( ClassId.MeshCollider ) is { IsNull: false } collider && new ColliderData( collider ) is { Mesh.IsNull: false } shape
 			? new MeshData( mount.Data, shape.Mesh ) : null;
 		if ( pivot is not null && meshPart is not null )
 		{
-			HatchCentre = Middle( shut, shut.RelativeTo( root ) * scale, meshPart, out HatchSize );
+			HatchCentre = BoxMiddle( shut.RelativeTo( root ) * scale, meshPart, out HatchSize );
 			// The hatch's own mesh says whether the level has it open or shut: the pivot turns half way round between them.
 			var leaf = All( pivot ).SelectMany( n => ModelSource.PartsOf( mount, n ).Select( p => (Node: n, p.Mesh) ) ).FirstOrDefault();
 			if ( leaf.Node is not null )
 			{
-				var local = Middle( leaf.Node, leaf.Node.RelativeTo( pivot ) * scale, new MeshData( mount.Data, leaf.Mesh ), out _ );
+				var local = BoxMiddle( leaf.Node.RelativeTo( pivot ) * scale, new MeshData( mount.Data, leaf.Mesh ), out _ );
 				var turned = Rotation.FromAxis( Vector3.Left, 180 );
 				if ( (HatchShut.PointToWorld( turned * local ) - HatchCentre).Length < (HatchShut.PointToWorld( local ) - HatchCentre).Length )
 					HatchShut = new( HatchShut.Position, HatchShut.Rotation * turned );
@@ -208,50 +269,57 @@ internal static class ShipData
 		var prefab = new ShipPrefab();
 		prefab.Tags.Add( "item" );
 		context.Add( ResourceType.PrefabFile, "entities/items/ship", prefab );
-		Log.Info( $"[ship] read {nodes.Count} objects, {Lamps.Count} lights, hatch {(Hatch is null ? "missing" : "found")}" );
+		Log.Info( $"[ship] read {nodes.Count} objects, {Lamps.Count} lights" );
 	}
 }
 
-/// <summary>Everything that stays put on the ship as one model with its collision, or the hatch in the space of its pivot.</summary>
-internal sealed class ShipModelLoader( ObjectRef obj, bool hatch ) : ResourceLoader<GameMount>
+/// <summary>
+/// Meshes and collision under an object as one model. For the ship it takes one of its pieces, or with no piece the
+/// collision of the whole of it.
+/// </summary>
+internal sealed class ShipModelLoader( ObjectRef obj, string piece, bool solid, bool ship = true ) : ResourceLoader<GameMount>
 {
 	protected override object Load()
 	{
 		var root = SceneNode.Read( obj );
-		var size = ModelSource.ScaleOf( root );
+		var origin = piece == "hatch" ? ShipData.All( root ).First( n => n.Name == "HatchPivot" ) : root;
+		var size = ModelSource.ScaleOf( origin );
 		var scale = Matrix4x4.CreateScale( size.x, size.y, size.z );
 		var meshes = new Dictionary<ObjectRef, MeshData>();
 		MeshData Read( ObjectRef asset ) => meshes.TryGetValue( asset, out var mesh ) ? mesh : meshes[asset] = new( Host.Data, asset );
+		if ( !Matrix4x4.Invert( origin.World, out var inverse ) ) inverse = Matrix4x4.Identity;
 
 		var surfaces = new Dictionary<ObjectRef, (List<BakedVertex> Vertices, List<int> Indices)>();
 		var builder = Model.Builder.WithName( Path );
-		var body = hatch ? null : builder.AddBody( 3000, Surface.FindByName( "metal" ) );
-		var nodes = hatch ? ShipData.All( root ) : ShipData.All( root ).Where( n => !IsHatch( n ) );
-		foreach ( var node in nodes )
+		var body = solid ? builder.AddBody( piece is null || piece == "cabin" ? 3000 : 300, Surface.FindByName( "metal" ) ) : null;
+		var points = new List<Vector3>();
+		var lower = ModelSource.LowerLods( root );
+		int shapes = 0;
+		foreach ( var node in ShipData.All( root ) )
 		{
-			var matrix = node.RelativeTo( root ) * scale;
-			if ( hatch || ShipData.Drawn( node ) )
+			if ( ship && piece is not (null or "all") && ShipData.Piece( node, root ) != piece ) continue;
+			var matrix = node.RelativeTo( origin ) * scale;
+			if ( piece is not null && ShipData.Drawn( node, root ) )
 			{
 				foreach ( var renderer in EntityPartLoader.Renderers( node ) )
 				{
-					var source = renderer.SkinnedMesh;
-					if ( renderer.Self.Class == ClassId.MeshRenderer && node.Component( ClassId.MeshFilter ) is { IsNull: false } filter )
-					{
-						var reader = filter.Open();
-						reader.Reference();
-						source = reader.Reference();
-					}
-					if ( source.IsNull || source.Class != ClassId.Mesh || renderer.IsBatched ) continue;
+					var source = ShipData.MeshOf( Host, node, renderer );
+					if ( source.IsNull || source.Class != ClassId.Mesh || lower.Contains( renderer.Self ) ) continue;
 					var data = Read( source );
-					for ( int i = 0; i < Math.Min( renderer.Materials.Length, data.SubMeshes.Length ); i++ )
+					// A level bakes its still objects into shared meshes, in the space of the batch.
+					var place = matrix;
+					if ( renderer.IsBatched )
+						place = (renderer.BatchRoot.IsNull ? Matrix4x4.Identity : SceneNode.Read( renderer.BatchRoot.Open().Reference() ).World) * inverse * scale;
+					int count = renderer.IsBatched ? renderer.SubMeshCount : data.SubMeshes.Length;
+					for ( int i = 0; i < Math.Min( renderer.Materials.Length, count ); i++ )
 					{
-						var part = data.SubMeshes[i];
-						var placed = Geometry.Vertices( data, part, matrix );
-						if ( placed.Length == 0 || !ShipData.Fits( BBox.FromPoints( placed.Select( v => v.Position ) ) ) )
-						{
-							if ( placed.Length > 0 ) Log.Info( $"[ship] left out {node.Name}" );
-							continue;
-						}
+						var part = data.SubMeshes[renderer.FirstSubMesh + i];
+						var placed = Geometry.Vertices( data, part, place );
+						if ( placed.Length == 0 ) continue;
+						// Screen effects and map icons are far bigger or further out than any part of a ship.
+						var box = BBox.FromPoints( placed.Select( v => v.Position ) );
+						float largest = Math.Max( box.Size.x, Math.Max( box.Size.y, box.Size.z ) );
+						if ( largest > (ship ? 16 : 60) * Space.Scale || box.Center.Length > (ship ? 10 : 60) * Space.Scale ) continue;
 						if ( !surfaces.TryGetValue( renderer.Materials[i], out var surface ) ) surfaces[renderer.Materials[i]] = surface = ([], []);
 						int first = surface.Vertices.Count;
 						for ( int v = 0; v < placed.Length; v++ )
@@ -264,15 +332,27 @@ internal sealed class ShipModelLoader( ObjectRef obj, bool hatch ) : ResourceLoa
 								Color = placed[v].Color,
 								TexCoord2 = data.TexCoords2 is { } second ? second[part.FirstVertex + v] : placed[v].TexCoord
 							} );
-						surface.Indices.AddRange( Geometry.Indices( data, part, matrix ).Select( n => n + first ) );
+						surface.Indices.AddRange( Geometry.Indices( data, part, place ).Select( n => n + first ) );
+						points.Add( box.Mins );
+						points.Add( box.Maxs );
 					}
 				}
 			}
 
-			if ( body is null || !ShipData.Solid( node ) ) continue;
+			if ( body is null || !ShipData.Solid( node, root ) ) continue;
 			foreach ( var component in node.Components )
 				if ( ColliderData.Is( component.Class ) && new ColliderData( component ) is { IsSolid: true } shape )
+				{
 					Geometry.AddShape( body, shape.Mesh.IsNull ? null : Read( shape.Mesh ), shape, matrix, true );
+					shapes++;
+				}
+		}
+
+		// Something with no collision of its own is a box around what's seen.
+		if ( body is not null && shapes == 0 && points.Count > 0 )
+		{
+			var all = BBox.FromPoints( points );
+			body.AddBox( all.Size / 2, new Transform( all.Center ) );
 		}
 
 		foreach ( var (material, (vertices, indices)) in surfaces )
@@ -285,46 +365,83 @@ internal sealed class ShipModelLoader( ObjectRef obj, bool hatch ) : ResourceLoa
 			builder.AddMesh( mesh );
 		}
 		return builder.Create();
-
-		static bool IsHatch( SceneNode node )
-		{
-			for ( ; node is not null; node = node.Parent )
-				if ( node.Name == "HatchPivot" ) return true;
-			return false;
-		}
 	}
 }
 
-/// <summary>A material of the ship's, with clear glass and its occlusion read from the second texture coordinates.</summary>
-internal sealed class ShipMaterialLoader( ObjectRef asset ) : ResourceLoader<GameMount>
+/// <summary>
+/// A material of the ship's. The cockpit's gold glass is solid and seen through from behind only, other glass is clear, and
+/// the whole-ship maps are read from the second texture coordinates.
+/// </summary>
+internal sealed class ShipMaterialLoader( ObjectRef asset, bool powered ) : ResourceLoader<GameMount>
 {
+	/// <summary>The colours of the three groups of lamps that the lightmap's red, green and blue hold.</summary>
+	static readonly Vector3 Red = new( 1, 0.82f, 0.6f ), Green = new( 1, 0.62f, 0.35f ), Blue = new( 0.5f, 0.7f, 1 );
+
 	protected override object Load()
 	{
+		var name = asset.Name;
+		bool gold = name.Contains( "GoldGlass", StringComparison.OrdinalIgnoreCase );
+		if ( !gold && name.Contains( "Glass", StringComparison.OrdinalIgnoreCase ) && !name.Contains( "Decal", StringComparison.OrdinalIgnoreCase )
+			&& Material.Load( "materials/sbox/glass/glass_a.vmat" ) is { } glass )
+			return glass;
+
 		var data = new MaterialData( asset.Open(), asset.File.Fields );
 		var material = StandardMaterial.Create( Host, Path, data );
-		var name = $"{asset.Name} {Host.ShaderName( data.Shader )}";
-		if ( name.Contains( "glass", StringComparison.OrdinalIgnoreCase ) || name.Contains( "window", StringComparison.OrdinalIgnoreCase ) )
+		if ( gold )
 		{
-			material.SetFeature( "F_TRANSLUCENT", 1 );
+			material.SetFeature( "F_TRANSLUCENT", 0 );
 			material.SetFeature( "F_ALPHA_TEST", 0 );
-			material.SetFeature( "F_RENDER_BACKFACES", 1 );
-			var color = data.Color( "_Color", Color.White );
-			material.Set( "g_vColorTint", color.WithAlpha( Math.Min( color.a, 0.18f ) ).ToLinear() );
+			material.SetFeature( "F_RENDER_BACKFACES", 0 );
 		}
 
-		var baked = data.Textures.Values.Select( t => t.Texture )
-			.FirstOrDefault( t => !t.IsNull && Host.TextureName( t ) is var n && n.StartsWith( "Ship", StringComparison.OrdinalIgnoreCase ) && n.EndsWith( "_AO", StringComparison.OrdinalIgnoreCase ) );
-		if ( !baked.IsNull && MapPacking.Channel( Host, baked, 1 ) is { } occlusion )
-		{
-			material.SetFeature( "F_SECONDARY_UV", 1 );
-			material.Set( "g_bUseSecondaryUvForAmbientOcclusion", 1 );
-			material.Set( "g_tAmbientOcclusion", occlusion );
-		}
+		var slots = data.Textures.Values.Select( t => t.Texture ).Where( t => !t.IsNull ).Select( t => (Texture: t, Name: Host.TextureName( t )) )
+			.Where( t => t.Name.StartsWith( "Ship", StringComparison.OrdinalIgnoreCase ) ).ToList();
+		var baked = slots.FirstOrDefault( t => t.Name.EndsWith( "_AO", StringComparison.OrdinalIgnoreCase ) );
+		if ( baked.Texture.IsNull || MapPacking.Channel( Host, baked.Texture, 1 ) is not { } occlusion ) return material;
+		material.SetFeature( "F_SECONDARY_UV", 1 );
+		material.Set( "g_bUseSecondaryUvForAmbientOcclusion", 1 );
+		material.Set( "g_tAmbientOcclusion", occlusion );
+
+		if ( !powered || !baked.Name.StartsWith( "ShipInterior", StringComparison.OrdinalIgnoreCase ) ) return material;
+		var map = slots.FirstOrDefault( t => t.Name.Contains( "Lightmap", StringComparison.OrdinalIgnoreCase ) ).Texture;
+		if ( map.IsNull ) map = Host.TextureNamed( "ShipInterior_HEA_Lightmap_4k" );
+		if ( map.IsNull || Lightmap( map ) is not { } light ) return material;
+		material.SetFeature( "F_SELF_ILLUM", 1 );
+		material.Set( "g_tSelfIllumMask", light );
+		material.Set( "g_bUseSecondaryUvForSelfIllum", 1 );
+		material.Set( "g_flSelfIllumAlbedoFactor", 1 );
+		material.Set( "g_vSelfIllumTint", new Vector4( 1, 1, 1, 1 ) );
+		material.Set( "g_flSelfIllumScale", 1 );
 		return material;
 	}
+
+	/// <summary>The three channels, each given its colour and added up, at half the size.</summary>
+	Texture Lightmap( ObjectRef source ) => Host.Derived( "lightmap", source, 0, 0, ( game, map ) =>
+	{
+		if ( !Pixels.Decode( game, map, out int width, out int height, out var rgba, out var format ) )
+		{
+			Log.Warning( $"[ship] can't decode the lightmap, which is {format}" );
+			return null;
+		}
+		int w = width / 2, h = height / 2;
+		var result = new byte[w * h * 4];
+		for ( int y = 0; y < h; y++ )
+		{
+			for ( int x = 0; x < w; x++ )
+			{
+				int from = (y * 2 * width + x * 2) * 4, to = (y * w + x) * 4;
+				var color = Red * rgba[from] + Green * rgba[from + 1] + Blue * rgba[from + 2];
+				result[to] = (byte)Math.Min( color.x, 255 );
+				result[to + 1] = (byte)Math.Min( color.y, 255 );
+				result[to + 2] = (byte)Math.Min( color.z, 255 );
+				result[to + 3] = 255;
+			}
+		}
+		return Pixels.Create( "unity/ship/lightmap", w, h, result );
+	} );
 }
 
-/// <summary>A thruster flame: see-through and lit from itself.</summary>
+/// <summary>A thruster flame or blast: see-through and lit from itself.</summary>
 internal sealed class FlameMaterialLoader( ObjectRef asset ) : ResourceLoader<GameMount>
 {
 	protected override object Load()
@@ -344,106 +461,111 @@ internal sealed class FlameMaterialLoader( ObjectRef asset ) : ResourceLoader<Ga
 
 /// <summary>
 /// The ship. Use the seat to fly it, walk under it to be drawn up through the hatch, and use the hatch from inside to get out.
-/// Hard knocks damage it, and holding use on a damaged ship repairs it.
+/// Use the hanging suit to put it on and the cabinet by it to heal. Holding use on a damaged ship repairs it, and a bad
+/// enough crash blows it apart.
 /// </summary>
 [Title( "Ship" )]
-public sealed class Ship : Component, Component.IDamageable, Component.IPressable, Component.ICollisionListener, ICameraModifier
+public sealed class Ship : Craft, Component.IPressable
 {
-	const float Meter = Space.Scale;
-	const float Thrust = 26 * Meter, LiftThrust = 36 * Meter, TurnSpeed = 1.6f, IgnitionTime = 1;
-	/// <summary>The speeds of a knock that start to damage the hull and that wreck a side outright. The game's are far higher.</summary>
-	const float HurtSpeed = 8, WreckSpeed = 50;
-	const float HullRepairTime = 5, ComponentRepairTime = 3;
+	const float HullRepairTime = 5, PartRepairTime = 3;
+	/// <summary>Seconds from the reactor being damaged to the ship blowing up.</summary>
+	const float ReactorTime = 30;
+	/// <summary>
+	/// The speeds of a knock, in meters a second, that hurt the hull, wreck a side outright, and blow the ship up. The game's
+	/// are 30, 200 and 300, which can't be reached here.
+	/// </summary>
+	const float HurtSpeed = 20, WreckSpeed = 130, DoomSpeed = 90;
 
-	public enum Part { LeftThruster = 1, RightThruster = 2, Headlights = 4, FuelTank = 8, Electrical = 16 }
+	public enum Part { LeftThruster = 1, RightThruster = 2, Headlights = 4, FuelTank = 8, Electrical = 16, Engine = 32 }
 	static readonly string[] sides = ["front", "back", "left", "right", "top", "bottom"];
 
-	[Sync( SyncFlags.FromHost )] public GameObject Pilot { get; set; }
 	[Sync( SyncFlags.FromHost )] public bool HatchOpen { get; set; }
 	[Sync( SyncFlags.FromHost )] public bool LightsOn { get; set; }
 	[Sync( SyncFlags.FromHost )] public int Broken { get; set; }
 	[Sync( SyncFlags.FromHost )] public int Breached { get; set; }
 	[Sync( SyncFlags.FromHost )] public float Fuel { get; set; } = 1;
-	/// <summary>Which way the thrusters are pushing, in the ship's space.</summary>
-	[Sync( SyncFlags.FromHost )] public Vector3 Pushing { get; set; }
+	[Sync( SyncFlags.FromHost )] public bool Destroyed { get; set; }
+	/// <summary>A module has come off, which leaves it without power or thrust.</summary>
+	[Sync( SyncFlags.FromHost )] public bool Failed { get; set; }
+	/// <summary>Seconds until the reactor goes, or nothing while it's sound.</summary>
+	[Sync( SyncFlags.FromHost )] public float Countdown { get; set; }
+	/// <summary>The sides whose modules have come off.</summary>
+	[Sync( SyncFlags.FromHost )] public int Detached { get; set; }
+	[Sync( SyncFlags.FromHost )] public bool SuitTaken { get; set; }
+
+	/// <summary>How much brighter than the game's figures the lamps are.</summary>
+	[Property] public float LampStrength { get; set; } = 1.5f;
 
 	// Host only.
 	readonly float[] integrity = [1, 1, 1, 1, 1, 1];
 	readonly Dictionary<Part, float> repair = [];
-	Vector3 move, turn;
-	bool brake, needsIgnition, igniting;
-	TimeSince sinceIgnition, sinceImpact = 10, sinceSteer;
-	Vector3 lastPosition, speedBefore;
 
 	// Everywhere.
-	GameObject body, hatch, hatchBlock, beam;
+	readonly Dictionary<string, ModelRenderer> pieces = [];
 	readonly List<(ShipData.Lamp Lamp, Light Light)> lamps = [];
 	readonly List<(ShipData.Flame Flame, GameObject Object)> flames = [];
 	readonly List<float> burn = [];
+	readonly List<GameObject> debris = [];
+	GameObject hatchBlock, beam, blast;
 	PointLight warning;
+	float swing;
+	bool wasOpen, wasOn, built, dark;
+	readonly HashSet<string> thrown = [];
+	SoundHandle ambient, thruster, alarm;
+	TimeSince flicker = 10, sinceBlast = 10;
+	string message;
+	TimeUntil messageEnds;
+
 	// The beam's pull on whoever is at this machine.
 	PlayerController lifted;
 	Vector3 liftedFrom;
 	TimeSince liftedFor;
-	bool liftMotion, liftColliders;
-	float swing;
-	bool wasOpen, wasOn;
-	SoundHandle ambient, thruster, alarm;
-	TimeSince flicker = 10;
+	bool liftMotion, liftColliders, dropped;
 
-	// Only for whoever is at this machine.
-	PlayerController seated;
-	bool hadInput, hadLook, hadMotion, hadColliders, dropped;
-	TimeSince sinceSeated, sinceAsked;
-	Angles look, freeLook;
+	protected override Vector3 EyePoint => ShipData.Seat + Vector3.Up * 0.85f * Meter;
+	protected override bool CanFly => !Destroyed && !Failed;
 
-	int ICameraModifier.CameraOrder => 310;
-
-	Vector3 SeatPoint => WorldTransform.PointToWorld( ShipData.Seat );
 	Vector3 HatchPoint => WorldTransform.PointToWorld( ShipData.HatchCentre );
-
 	bool Has( Part part ) => (Broken & (int)part) != 0;
 	bool Damaged => Broken != 0 || Breached != 0;
 
+	static Model Loaded( string path ) => path is not null && Model.Load( path ) is { IsError: false } model ? model : null;
+
 	bool Build()
 	{
-		if ( body.IsValid() ) return true;
-		if ( ShipData.Body is null || Model.Load( ShipData.Body ) is not { IsError: false } model ) return false;
+		if ( built ) return true;
+		if ( Loaded( ShipData.Hull ) is not { } hull ) return false;
+		built = true;
 
-		GameObject Child( GameObject parent, string name )
+		pieces.Clear();
+		foreach ( var (piece, path) in ShipData.Models )
 		{
-			var go = new GameObject( parent, true, name );
-			go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
-			return go;
+			if ( Loaded( path ) is not { } model ) continue;
+			var go = Child( GameObject, piece );
+			if ( piece == "hatch" ) go.LocalTransform = ShipData.HatchShut;
+			pieces[piece] = go.AddComponent<ModelRenderer>();
+			pieces[piece].Model = model;
 		}
+		// The hull model is only collision, so the size comes from what's drawn.
+		Size = pieces.Where( p => p.Key != "hatch" ).Select( p => p.Value.Model.Bounds ).Aggregate( ( a, b ) => a.AddBBox( b ) );
 
-		ShipData.Bounds = model.Bounds;
-		body = Child( GameObject, "Body" );
-		body.AddComponent<ModelRenderer>().Model = model;
-
-		if ( ShipData.Hatch is not null && Model.Load( ShipData.Hatch ) is { IsError: false } leaf )
-		{
-			hatch = Child( GameObject, "Hatch" );
-			hatch.LocalTransform = ShipData.HatchShut;
-			hatch.AddComponent<ModelRenderer>().Model = leaf;
-			hatchBlock = Child( GameObject, "Hatch block" );
-			hatchBlock.LocalPosition = ShipData.HatchCentre;
-			hatchBlock.AddComponent<BoxCollider>().Scale = ShipData.HatchSize;
-		}
+		hatchBlock = Child( GameObject, "Hatch block" );
+		hatchBlock.LocalPosition = ShipData.HatchCentre;
+		hatchBlock.AddComponent<BoxCollider>().Scale = ShipData.HatchSize;
 
 		beam = Child( GameObject, "Tractor beam" );
 		beam.LocalPosition = ShipData.HatchCentre + Vector3.Down * 1.5f * Meter;
-		var glow = beam.AddComponent<PointLight>();
-		glow.LightColor = new Color( 0.3f, 0.7f, 0.5f ) * 2;
-		glow.Radius = 5 * Meter;
-		glow.Attenuation = 10000 / (Meter * Meter);
-		beam.Enabled = false;
+		Glow( beam, new Color( 0.3f, 0.7f, 0.5f ) * 2, 5 );
+
+		var warn = Child( GameObject, "Warning light" );
+		warn.LocalPosition = ShipData.Seat + Vector3.Up * 1.2f * Meter;
+		warning = Glow( warn, new Color( 1, 0.05f, 0.02f ) * 3, 7 );
 
 		flames.Clear();
 		burn.Clear();
 		foreach ( var flame in ShipData.Flames )
 		{
-			if ( Model.Load( flame.Model ) is not { IsError: false } shape ) continue;
+			if ( Loaded( flame.Model ) is not { } shape ) continue;
 			var go = Child( GameObject, "Flame" );
 			go.LocalPosition = flame.Place.Position;
 			go.LocalRotation = flame.Place.Rotation;
@@ -451,24 +573,11 @@ public sealed class Ship : Component, Component.IDamageable, Component.IPressabl
 			renderer.Model = shape;
 			renderer.MaterialOverride = Material.Load( flame.Material );
 			renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
-			var fire = go.AddComponent<PointLight>();
-			fire.LightColor = new Color( 1, 0.45f, 0.15f ) * 2;
-			fire.Radius = 4 * Meter;
-			fire.Attenuation = 10000 / (Meter * Meter);
-			fire.Shadows = false;
+			Glow( go, new Color( 1, 0.45f, 0.15f ) * 2, 4 );
 			go.Enabled = false;
 			flames.Add( (flame, go) );
 			burn.Add( 0 );
 		}
-
-		var warn = Child( GameObject, "Warning light" );
-		warn.LocalPosition = ShipData.Seat + Vector3.Up * 1.2f * Meter;
-		warning = warn.AddComponent<PointLight>();
-		warning.LightColor = new Color( 1, 0.05f, 0.02f ) * 3;
-		warning.Radius = 7 * Meter;
-		warning.Attenuation = 10000 / (Meter * Meter);
-		warning.Shadows = false;
-		warning.Enabled = false;
 
 		lamps.Clear();
 		foreach ( var lamp in ShipData.Lamps )
@@ -492,207 +601,144 @@ public sealed class Ship : Component, Component.IDamageable, Component.IPressabl
 				point.Attenuation = 10000 / (Meter * Meter);
 				light = point;
 			}
+			// Unity's colours are as they look, and its intensity multiplies the linear light.
 			var linear = lamp.Light.Color.ToLinear();
-			light.LightColor = new Color( linear.x, linear.y, linear.z ) * lamp.Light.Intensity;
+			light.LightColor = new Color( linear.x, linear.y, linear.z ) * lamp.Light.Intensity * LampStrength;
 			light.Shadows = false;
 			lamps.Add( (lamp, light) );
 		}
 		return true;
 	}
 
-	SoundHandle Play( string cue, float volume = 1 )
+	static PointLight Glow( GameObject go, Color color, float meters )
 	{
-		if ( !ShipData.Sounds.TryGetValue( cue, out var path ) || SoundFile.Load( path ) is not { } file ) return null;
-		var sound = Sound.PlayFile( file, volume );
-		if ( !sound.IsValid() ) return null;
-		sound.Parent = GameObject;
-		sound.FollowParent = true;
-		sound.Position = SeatPoint;
-		sound.Distance = 80 * Meter;
-		sound.Falloff = new Curve( new( 0, 1 ), new( 0.15f, 0.9f ), new( 0.4f, 0.55f ), new( 0.7f, 0.25f ), new( 1, 0 ) );
-		return sound;
+		var light = go.AddComponent<PointLight>();
+		light.LightColor = color;
+		light.Radius = meters * Meter;
+		light.Attenuation = 10000 / (Meter * Meter);
+		light.Shadows = false;
+		return light;
 	}
 
-	void Loop( ref SoundHandle handle, string cue, bool wanted, float volume = 1 )
+	/// <summary>Swaps the interior's materials for ones without their baked light, or back.</summary>
+	void Darken( bool off )
 	{
-		if ( !wanted )
+		if ( dark == off ) return;
+		dark = off;
+		var swaps = ShipData.Baked.Select( b => (Lit: Material.Load( b.Lit ), b.Dark) ).ToList();
+		foreach ( var renderer in pieces.Values )
 		{
-			handle?.Stop( 0.5f );
-			handle = null;
+			if ( !renderer.IsValid() ) continue;
+			for ( int i = 0; i < renderer.Materials.Count; i++ )
+			{
+				var original = renderer.Materials.GetOriginal( i );
+				var swap = swaps.FirstOrDefault( s => s.Lit == original );
+				if ( swap.Lit is not null ) renderer.Materials.SetOverride( i, off ? Material.Load( swap.Dark ) : null );
+			}
 		}
-		else if ( !handle.IsValid() || handle.IsStopped ) handle = Play( cue, volume );
 	}
 
 	protected override void OnUpdate()
 	{
 		if ( !Build() ) return;
+		Shed();
+		if ( Chair is { } chair && chair.IsValid() ) chair.Enabled = !Destroyed;
 
 		if ( HatchOpen != wasOpen ) Play( HatchOpen ? "hatchopen" : "hatchclose" );
 		if ( LightsOn != wasOn ) Play( LightsOn ? "lightson" : "lightsoff" );
 		(wasOpen, wasOn) = (HatchOpen, LightsOn);
 
 		swing = MathX.Approach( swing, HatchOpen ? 1 : 0, Time.Delta / 0.6f );
-		if ( hatch.IsValid() )
-		{
-			hatch.LocalRotation = ShipData.HatchShut.Rotation * Rotation.FromAxis( Vector3.Left, ShipData.HatchSwing * swing );
-			hatchBlock.Enabled = !HatchOpen;
-		}
-		beam.Enabled = HatchOpen && !Pilot.IsValid();
+		if ( pieces.TryGetValue( "hatch", out var hatch ) )
+			hatch.GameObject.LocalRotation = ShipData.HatchShut.Rotation * Rotation.FromAxis( Vector3.Left, ShipData.HatchSwing * swing );
+		hatchBlock.Enabled = !HatchOpen;
+		beam.Enabled = HatchOpen && !Pilot.IsValid() && !Destroyed;
+		if ( pieces.TryGetValue( "suit", out var suit ) ) suit.Enabled = !SuitTaken && !Destroyed;
 
-		bool power = !Has( Part.Electrical ) && flicker > 1;
+		bool power = !Destroyed && !Failed && !Has( Part.Electrical ) && flicker > 1;
 		foreach ( var (lamp, light) in lamps )
 		{
 			bool headlight = lamp.Name.Contains( "Headlights" ) || lamp.Name.Contains( "Landinglight" );
 			light.Enabled = power && (!headlight || LightsOn && !Has( Part.Headlights ));
 		}
+		Darken( !power );
 
-		Loop( ref ambient, "ambient", !Has( Part.Electrical ), 0.6f );
+		bool critical = !Destroyed && Countdown > 0;
+		Loop( ref ambient, "ambient", !Destroyed && !Has( Part.Electrical ), 0.6f );
 		Loop( ref thruster, "thrust", Pushing.Length > 0.1f );
-		Loop( ref alarm, "alarm", Damaged );
-		// Flashing whether or not anyone is in it.
-		warning.Enabled = Damaged && Time.Now % 1 < 0.5f;
+		// The master alarm means it's about to blow up, and it's for all to hear.
+		Loop( ref alarm, "alarm", critical );
+		warning.Enabled = critical && Time.Now % 1 < 0.5f;
+		if ( critical && Local() is { } near && near.WorldPosition.Distance( Middle ) < 12 * Meter )
+			DebugOverlay.ScreenText( new Vector2( Screen.Width / 2, Screen.Height * 0.25f ), $"REACTOR CRITICAL {Countdown:0}", 24 );
 
 		for ( int i = 0; i < flames.Count; i++ )
 		{
 			var (flame, go) = flames[i];
 			burn[i] = MathX.Approach( burn[i], Math.Clamp( Vector3.Dot( Pushing, flame.Push ), 0, 1 ), Time.Delta * 5 );
 			go.Enabled = burn[i] > 0.02f;
-			// Three metres long at full thrust, whatever size the mesh was made.
+			// Three meters long at full thrust, whatever size the mesh was made.
 			if ( go.Enabled ) go.LocalScale = 3 * Meter / Math.Max( flame.Length, 1 ) * burn[i] * Game.Random.Float( 0.9f, 1.1f );
 		}
 
-		if ( seated.IsValid() ) Flying();
-		else Aboard();
+		if ( blast.IsValid() )
+		{
+			// Out to 25 meters across in half a second, and gone soon after.
+			blast.LocalScale = 25 * Meter / ShipData.BlastSize * Math.Min( sinceBlast / 0.5f, 1 );
+			if ( sinceBlast > 1.1f ) blast.Destroy();
+		}
+
+		Controls();
+		if ( !Seated.IsValid() ) OnFoot();
+		if ( message is not null && !messageEnds ) DebugOverlay.ScreenText( new Vector2( Screen.Width / 2, Screen.Height * 0.7f ), message, 18 );
 	}
 
-	/// <summary>The controls, on the pilot's machine.</summary>
-	void Flying()
-	{
-		seated.WorldPosition = SeatPoint - WorldRotation.Up * Meter;
-		if ( Input.Down( "attack2" ) )
-		{
-			freeLook.pitch = Math.Clamp( freeLook.pitch + Input.AnalogLook.pitch, -70, 70 );
-			freeLook.yaw = Math.Clamp( freeLook.yaw + Input.AnalogLook.yaw, -110, 110 );
-		}
-		else
-		{
-			freeLook = freeLook.LerpTo( default, Time.Delta * 8 );
-			look += Input.AnalogLook;
-		}
-		if ( Input.Pressed( "flashlight" ) ) ToggleLights();
-		if ( Input.Pressed( "use" ) && sinceSeated > 0.5f ) Leave();
-
-		DebugOverlay.ScreenText( new Vector2( Screen.Width / 2, Screen.Height - 80 ), Readout(), 16 );
-	}
-
-	string Readout()
+	protected override string Readout()
 	{
 		var broken = Enum.GetValues<Part>().Where( Has ).Select( p => p.ToString() )
 			.Concat( sides.Where( ( _, i ) => (Breached & 1 << i) != 0 ).Select( s => $"{s} hull" ) ).ToArray();
 		return $"Fuel {Fuel * 100:0}%" + (broken.Length > 0 ? $"   DAMAGED: {string.Join( ", ", broken )}" : "");
 	}
 
+	protected override Vector3 Limit( Vector3 wish )
+	{
+		if ( Fuel <= 0 || Has( Part.LeftThruster ) && Has( Part.RightThruster ) ) return default;
+		// With one bank gone it can only push toward the other side, and weakly otherwise.
+		if ( Has( Part.LeftThruster ) ) wish = new( wish.x / 2, Math.Min( wish.y, 0 ), wish.z / 2 );
+		if ( Has( Part.RightThruster ) ) wish = new( wish.x / 2, Math.Max( wish.y, 0 ), wish.z / 2 );
+		return Has( Part.Engine ) ? wish * 0.6f : wish;
+	}
+
+	protected override void Flown( float amount ) => Fuel = Math.Max( Fuel - amount * 0.0002f, 0 );
+	protected override void Boarded() => HatchOpen = false;
+
 	protected override void OnFixedUpdate()
 	{
-		if ( seated.IsValid() )
+		if ( Networking.IsHost && !Destroyed && Has( Part.FuelTank ) ) Fuel = Math.Max( Fuel - 0.005f * Time.Delta, 0 );
+		if ( Networking.IsHost && !Destroyed && Countdown > 0 )
 		{
-			// Mouse movement since the last step, as a turning speed.
-			var turning = new Vector3( 0, look.pitch, look.yaw ) * (MathF.PI / 180 / Time.Delta);
-			if ( Input.Down( "run" ) ) turning = new( -turning.z, turning.y, 0 );
-			var wish = Input.AnalogMove.WithZ( (Input.Down( "jump" ) ? 1 : 0) - (Input.Down( "duck" ) ? 1 : 0) );
-			Steer( seated.GameObject, wish, turning, Input.Down( "reload" ) );
-			look = default;
+			Countdown = Math.Max( Countdown - Time.Delta, 0 );
+			if ( Countdown <= 0 ) Explode();
 		}
-		else if ( Local() is { } player && Damaged && Input.Down( "use" ) && Aim( player, 3 * Meter ) is { } hit )
-			Repair( hit, Time.Delta );
-
-		if ( Networking.IsHost ) Fly();
-	}
-
-	bool Grounded()
-	{
-		var rigid = GetComponent<Rigidbody>();
-		if ( rigid.Velocity.Length > Meter ) return false;
-		var from = WorldTransform.PointToWorld( ShipData.Bounds.Center );
-		var reach = ShipData.Bounds.Size.z / 2 + Meter / 2;
-		return Scene.Trace.Ray( from, from + Vector3.Down * reach ).IgnoreGameObjectHierarchy( GameObject ).Run().Hit;
-	}
-
-	void Fly()
-	{
-		var rigid = GetComponent<Rigidbody>();
-		if ( !rigid.IsValid() ) return;
-		// Its own speed from where it has been, which holds however it was thrown about.
-		speedBefore = (WorldPosition - lastPosition) / Time.Delta;
-		if ( speedBefore.Length > 200 * Meter ) speedBefore = default;
-		lastPosition = WorldPosition;
-		rigid.Gravity = true;
-		rigid.LinearDamping = 0.1f;
-
-		if ( Has( Part.FuelTank ) ) Fuel = Math.Max( Fuel - 0.005f * Time.Delta, 0 );
-		if ( Pilot.IsValid() && sinceSteer > 1 ) (move, turn, brake) = (default, default, false);
-		if ( !Pilot.IsValid() )
+		if ( !Seated.IsValid() && Local() is { } player && Damaged && !Destroyed && Input.Down( "use" ) )
 		{
-			Pilot = null;
-			Pushing = default;
-			return;
+			// The reactor is mended from inside, and the rest from wherever it's looked at.
+			var reactor = WorldTransform.PointToWorld( ShipData.Reactor );
+			if ( Has( Part.Engine ) && player.EyePosition.Distance( reactor ) < 3 * Meter && Miss( player, reactor ) < 1.5f * Meter ) Mend( player.GameObject, Time.Delta );
+			else if ( Aim( player, 3 * Meter ) is { } hit ) Repair( hit, Time.Delta );
 		}
-
-		var wish = move;
-		if ( Fuel <= 0 || Has( Part.LeftThruster ) && Has( Part.RightThruster ) ) wish = default;
-		// With one bank gone it can only push toward the other side, and weakly otherwise.
-		else if ( Has( Part.LeftThruster ) ) wish = new( wish.x / 2, Math.Min( wish.y, 0 ), wish.z / 2 );
-		else if ( Has( Part.RightThruster ) ) wish = new( wish.x / 2, Math.Max( wish.y, 0 ), wish.z / 2 );
-
-		bool landed = Grounded();
-		if ( needsIgnition && landed )
-		{
-			wish = new( 0, 0, Math.Max( wish.z, 0 ) );
-			if ( wish.z <= 0 ) igniting = false;
-			else if ( !igniting )
-			{
-				(igniting, sinceIgnition) = (true, 0);
-				Ignite();
-			}
-			if ( !igniting || sinceIgnition < IgnitionTime ) wish = default;
-			else needsIgnition = igniting = false;
-		}
-		else if ( !landed ) needsIgnition = false;
-
-		Pushing = wish;
-		if ( wish.Length > 0.1f )
-		{
-			var push = new Vector3( wish.x * Thrust, wish.y * Thrust, wish.z * (wish.z > 0 ? LiftThrust : Thrust) );
-			rigid.ApplyForce( WorldRotation * push * rigid.Mass );
-			Fuel = Math.Max( Fuel - wish.Length * 0.0002f * Time.Delta, 0 );
-		}
-		// Comes to a stop and holds itself up.
-		if ( brake && !landed ) rigid.ApplyForce( (-rigid.Velocity * 2 - Scene.PhysicsWorld.Gravity) * rigid.Mass );
-
-		if ( landed ) return;
-		var spin = new Vector3( Math.Clamp( turn.x, -TurnSpeed, TurnSpeed ), Math.Clamp( turn.y, -TurnSpeed, TurnSpeed ), Math.Clamp( turn.z, -TurnSpeed, TurnSpeed ) );
-		rigid.AngularVelocity = rigid.AngularVelocity.LerpTo( WorldRotation * spin, Time.Delta * 6 );
-	}
-
-	static PlayerController Local() => Game.ActiveScene.GetAllComponents<PlayerController>().FirstOrDefault( p => !p.IsProxy );
-
-	/// <summary>Where on the ship someone is looking, if they are.</summary>
-	Vector3? Aim( PlayerController player, float reach )
-	{
-		var from = player.EyePosition;
-		var trace = Scene.Trace.Ray( from, from + player.EyeAngles.ToRotation().Forward * reach ).IgnoreGameObjectHierarchy( player.GameObject ).Run();
-		return trace.Hit && trace.GameObject.IsValid() && trace.GameObject.Root == GameObject.Root ? trace.HitPosition : null;
+		base.OnFixedUpdate();
 	}
 
 	/// <summary>The hatch and its beam, for the player at this machine when they are on foot.</summary>
-	void Aboard()
+	void OnFoot()
 	{
 		if ( lifted.IsValid() )
 		{
 			Lift();
 			return;
 		}
-		if ( !hatch.IsValid() || Pilot.IsValid() || Local() is not { } player || !player.UseInputControls ) return;
+		if ( Destroyed || Pilot.IsValid() || Local() is not { } player || !player.UseInputControls ) return;
 		var offset = player.WorldPosition - HatchPoint;
 		float up = Vector3.Dot( offset, WorldRotation.Up );
 		float across = (offset - WorldRotation.Up * up).Length;
@@ -724,7 +770,7 @@ public sealed class Ship : Component, Component.IDamageable, Component.IPressabl
 			: t < 1.2f ? Vector3.Lerp( under, over, (t - 0.7f) / 0.5f )
 			: Vector3.Lerp( over, floor, Math.Min( (t - 1.2f) / 0.4f, 1 ) );
 		lifted.WorldPosition = WorldTransform.PointToWorld( at );
-		if ( t < 1.6f && !Pilot.IsValid() ) return;
+		if ( t < 1.6f && !Pilot.IsValid() && !Destroyed ) return;
 		var who = lifted.GameObject;
 		LetGo();
 		SetHatch( false, who );
@@ -742,153 +788,219 @@ public sealed class Ship : Component, Component.IDamageable, Component.IPressabl
 	[Rpc.Host]
 	void SetHatch( bool open, GameObject who )
 	{
-		if ( who.IsValid() && who.WorldPosition.Distance( HatchPoint ) < 10 * Meter ) HatchOpen = open;
+		if ( !Destroyed && who.IsValid() && who.WorldPosition.Distance( HatchPoint ) < 10 * Meter ) HatchOpen = open;
 	}
 
 	bool IPressable.Press( IPressable.Event e )
 	{
-		if ( e.Source?.GameObject.Root.GetComponent<PlayerController>() is not { } player ) return false;
-		var from = player.EyePosition;
-		var forward = player.EyeAngles.ToRotation().Forward;
-		// How far the line of sight passes from a point.
-		float Miss( Vector3 point ) => (point - from - forward * Math.Max( Vector3.Dot( point - from, forward ), 0 )).Length;
-		bool above = Vector3.Dot( from - HatchPoint, WorldRotation.Up ) > 0;
+		if ( Destroyed || e.Source?.GameObject.Root.GetComponent<PlayerController>() is not { } player ) return false;
 
-		if ( !Pilot.IsValid() && player.WorldPosition.Distance( SeatPoint ) < 3 * Meter && Miss( SeatPoint ) < 1.5f * Meter )
+		// Whichever of these the player is looking most nearly at.
+		(string What, Vector3 Point)[] things =
+		[
+			("hatch", HatchPoint),
+			("suit", WorldTransform.PointToWorld( ShipData.Suit )), ("cabinet", WorldTransform.PointToWorld( ShipData.Cabinet ))
+		];
+		var best = things.Where( t => player.EyePosition.Distance( t.Point ) < 3 * Meter && Miss( player, t.Point ) < 0.9f * Meter )
+			.OrderBy( t => Miss( player, t.Point ) ).FirstOrDefault();
+		switch ( best.What )
 		{
-			Sit( player.GameObject );
-			return true;
+			case "hatch":
+				// Using it from inside is for getting out.
+				dropped = Vector3.Dot( player.EyePosition - HatchPoint, WorldRotation.Up ) > 0 && !HatchOpen;
+				SetHatch( !HatchOpen, player.GameObject );
+				return true;
+			case "suit":
+				Show( SuitTaken ? "You hang the suit back up." : "You put on the suit." );
+				TakeSuit( player.GameObject );
+				return true;
+			case "cabinet":
+				Heal( player.GameObject );
+				Show( "Patched up." );
+				return true;
+			default:
+				return false;
 		}
-		if ( hatch.IsValid() && Miss( HatchPoint ) < 1.5f * Meter )
-		{
-			// Using it from inside is for getting out.
-			dropped = above && !HatchOpen;
-			SetHatch( !HatchOpen, player.GameObject );
-			return true;
-		}
-		return false;
+	}
+
+	void Show( string text )
+	{
+		(message, messageEnds) = (text, 3);
+		Log.Info( $"[ship] {text}" );
+	}
+
+	/// <summary>The suit will be a thing of its own. For now it just goes, with what goes with it.</summary>
+	[Rpc.Host]
+	void TakeSuit( GameObject who )
+	{
+		if ( !who.IsValid() || who.WorldPosition.Distance( Middle ) > 20 * Meter ) return;
+		SuitTaken = !SuitTaken;
+		Heard( "suit" );
 	}
 
 	[Rpc.Host]
-	void Sit( GameObject who )
+	void Heal( GameObject who )
 	{
-		if ( Pilot.IsValid() || !who.IsValid() ) return;
-		Pilot = who;
-		(needsIgnition, igniting, sinceSteer, HatchOpen) = (Grounded(), false, 0, false);
-		Seated( who );
+		if ( !who.IsValid() || who.WorldPosition.Distance( Middle ) > 20 * Meter ) return;
+		if ( who.Root.Components.GetAll<IDamageable>().FirstOrDefault( d => d.MaxHealth > 0 ) is not { } body ) return;
+		// Players ignore harm below nothing, so their health is set outright.
+		if ( body is not Component health || !Game.TypeLibrary.SetProperty( health, "Health", body.MaxHealth ) ) return;
+		Heard( "heal" );
 	}
 
 	[Rpc.Broadcast( NetFlags.HostOnly )]
-	void Seated( GameObject who )
-	{
-		Play( "buckle" );
-		if ( who.GetComponent<PlayerController>() is not { IsProxy: false } player ) return;
-		seated = player;
-		(sinceSeated, look, freeLook) = (0, default, default);
-		(hadInput, hadLook, hadMotion) = (player.UseInputControls, player.UseLookControls, player.Body.MotionEnabled);
-		player.UseInputControls = player.UseLookControls = false;
-		player.Body.Velocity = default;
-		player.Body.MotionEnabled = false;
-		if ( player.ColliderObject.IsValid() )
-		{
-			hadColliders = player.ColliderObject.Enabled;
-			player.ColliderObject.Enabled = false;
-		}
-	}
-
-	[Rpc.Host]
-	void Leave()
-	{
-		if ( !Pilot.IsValid() ) return;
-		Pilot = null;
-		Pushing = default;
-		(move, turn, brake) = (default, default, false);
-		Stood();
-	}
-
-	[Rpc.Broadcast( NetFlags.HostOnly )]
-	void Stood()
-	{
-		Play( "unbuckle" );
-		Restore();
-	}
-
-	void Restore()
-	{
-		if ( !seated.IsValid() ) return;
-		(seated.UseInputControls, seated.UseLookControls) = (hadInput, hadLook);
-		seated.WorldPosition = SeatPoint - WorldRotation.Forward * Meter - WorldRotation.Up * Meter * 0.8f;
-		seated.EyeAngles = new Angles( 0, WorldRotation.Yaw(), 0 );
-		seated.Body.Velocity = GetComponent<Rigidbody>() is { } rigid ? rigid.Velocity : default;
-		seated.Body.MotionEnabled = hadMotion;
-		if ( seated.ColliderObject.IsValid() ) seated.ColliderObject.Enabled = hadColliders;
-		seated = null;
-	}
-
-	[Rpc.Host]
-	void Steer( GameObject who, Vector3 wish, Vector3 turning, bool braking )
-	{
-		if ( who != Pilot ) return;
-		(move, turn, brake, sinceSteer) = (wish, turning, braking, 0);
-	}
+	void Heard( string cue ) => Play( cue );
 
 	[Rpc.Host]
 	void ToggleLights() => LightsOn = !LightsOn;
 
-	[Rpc.Broadcast( NetFlags.HostOnly )]
-	void Ignite() => Play( "ignition" );
-
-	void ICameraModifier.ModifyCamera( CameraComponent camera, ref CameraView view )
+	protected override void Pressed()
 	{
-		if ( Scene.Camera != camera || !seated.IsValid() ) return;
-		view.Position = SeatPoint + WorldRotation.Up * 0.85f * Meter;
-		view.Rotation = WorldRotation * freeLook.ToRotation();
+		if ( Input.Pressed( "flashlight" ) ) ToggleLights();
 	}
 
-	void ICollisionListener.OnCollisionStart( Collision collision )
+	static int Side( Vector3 reach )
 	{
-		if ( !Networking.IsHost || sinceImpact < 0.4f ) return;
-		var other = collision.Other.GameObject;
-		if ( other.IsValid() && other.Root.GetComponent<PlayerController>().IsValid() ) return;
-		// The engine's figure can be nothing for something that is being swung about, so the ship's own is used too.
-		float speed = Math.Max( Math.Abs( collision.Contact.NormalSpeed ), Math.Abs( Vector3.Dot( speedBefore, collision.Contact.Normal ) ) ) / Meter;
-		if ( speed < 4 ) return;
-		sinceImpact = 0;
-
-		float damage = Math.Clamp( (speed - HurtSpeed) / (WreckSpeed - HurtSpeed), 0, 1 );
-		if ( damage > 0 ) damage = Math.Max( damage, 0.2f );
-		float chance = speed < HurtSpeed ? 0 : 0.35f + damage * 0.65f;
-		Hurt( collision.Contact.Point, damage, chance );
-		Impact( damage > 0.5f ? 2 : damage > 0 ? 1 : 0, damage > 0 );
-	}
-
-	/// <summary>Weapons and explosions.</summary>
-	void IDamageable.OnDamage( in DamageInfo info )
-	{
-		if ( !Networking.IsHost || info.Damage <= 0 ) return;
-		float damage = Math.Min( info.Damage / 150, 1 );
-		Hurt( info.Position, damage, Math.Clamp( info.Damage / 80, 0, 1 ) );
-		Impact( damage > 0.5f ? 2 : 1, true );
-	}
-
-	void Hurt( Vector3 where, float damage, float chance )
-	{
-		// Which side was hit, by how far out the point is compared to the ship's size.
-		var at = WorldTransform.PointToLocal( where ) - ShipData.Bounds.Center;
-		var half = ShipData.Bounds.Size / 2;
-		var reach = new Vector3( at.x / half.x, at.y / half.y, at.z / half.z );
 		var abs = reach.Abs();
-		int side = abs.x > abs.y && abs.x > abs.z ? (reach.x > 0 ? 0 : 1) : abs.y > abs.z ? (reach.y > 0 ? 2 : 3) : reach.z > 0 ? 4 : 5;
+		return abs.x > abs.y && abs.x > abs.z ? (reach.x > 0 ? 0 : 1) : abs.y > abs.z ? (reach.y > 0 ? 2 : 3) : reach.z > 0 ? 4 : 5;
+	}
 
-		if ( damage > 0 )
+	protected override void Knocked( float speed, Vector3 where )
+	{
+		if ( Destroyed ) return;
+		if ( speed >= DoomSpeed )
 		{
-			integrity[side] = Math.Max( integrity[side] - damage, 0 );
-			Breached |= 1 << side;
+			Explode();
+			return;
 		}
-		if ( Game.Random.Float() >= chance ) return;
-		var part = side switch { 2 => Part.LeftThruster, 3 => Part.RightThruster, 4 => Part.FuelTank, 1 => Part.Electrical, _ => Part.Headlights };
+		float damage = Math.Clamp( (speed - HurtSpeed) / (WreckSpeed - HurtSpeed), 0, 1 );
+		int side = SideOf( where );
+		if ( damage > 0 ) Hurt( side, Math.Max( damage, 0.15f ) );
+		// What's behind the hull breaks by chance, more likely the harder the knock.
+		float chance = speed < 12 ? 0 : speed < 30 ? speed / 30 * 0.33f : speed < 100 ? 0.33f + (speed - 30) / 70 * 0.17f : 0.5f + Math.Min( (speed - 100) / 100, 1 ) * 0.5f;
+		Damage( side, chance );
+		Impact( damage > 0.2f ? 2 : damage > 0 ? 1 : 0, speed > 30 );
+	}
+
+	protected override void Struck( float amount, Vector3 where )
+	{
+		if ( Destroyed ) return;
+		int side = SideOf( where );
+		Hurt( side, Math.Min( amount / 1000, 0.25f ) );
+		Damage( side, Math.Min( amount / 500, 0.5f ) );
+		Impact( 1, amount >= 60 );
+	}
+
+	/// <summary>Which side a point is on, by how far out it is compared to the ship's size.</summary>
+	int SideOf( Vector3 where )
+	{
+		var at = WorldTransform.PointToLocal( where ) - Size.Center;
+		var half = Size.Size / 2;
+		return Side( new Vector3( at.x / half.x, at.y / half.y, at.z / half.z ) );
+	}
+
+	/// <summary>Wears a side's hull down. With none left, what's on that side comes off.</summary>
+	void Hurt( int side, float damage )
+	{
+		integrity[side] = Math.Max( integrity[side] - damage, 0 );
+		Breached |= 1 << side;
+		if ( integrity[side] > 0 || (Detached & 1 << side) != 0 ) return;
+		Detached |= 1 << side;
+		// Losing the legs is survivable. Losing a module takes the ship's systems with it.
+		if ( side is 0 or 2 or 3 )
+		{
+			(Failed, LightsOn, HatchOpen, Countdown) = (true, false, true, 0);
+			Unseat();
+		}
+	}
+
+	void Damage( int side, float chance )
+	{
+		// The engine is on the left, so it's the one most often reached from there.
+		if ( Game.Random.Float() < chance * (side == 2 ? 1.2f : 0.2f) ) Break( Part.Engine );
+		if ( Game.Random.Float() < chance )
+			Break( side switch { 2 => Part.LeftThruster, 3 => Part.RightThruster, 4 => Part.FuelTank, 1 => Part.Electrical, _ => Part.Headlights } );
+	}
+
+	void Break( Part part )
+	{
+		if ( Has( part ) ) return;
 		Broken |= (int)part;
 		repair[part] = 0;
+		if ( part == Part.Engine && !Failed ) Countdown = ReactorTime;
+	}
+
+	void Explode()
+	{
+		if ( Destroyed ) return;
+		Destroyed = true;
+		(HatchOpen, LightsOn, Countdown) = (false, false, 0);
+		Unseat();
+		Exploded();
+	}
+
+	/// <summary>Holding use by the reactor, from inside.</summary>
+	[Rpc.Host]
+	void Mend( GameObject who, float time )
+	{
+		if ( Destroyed || !Has( Part.Engine ) || !who.IsValid() || who.WorldPosition.Distance( WorldTransform.PointToWorld( ShipData.Reactor ) ) > 5 * Meter ) return;
+		float done = repair.GetValueOrDefault( Part.Engine ) + Math.Min( time, 0.1f ) / PartRepairTime;
+		repair[Part.Engine] = done;
+		if ( done < 1 ) return;
+		Broken &= ~(int)Part.Engine;
+		Countdown = 0;
+	}
+
+	[Rpc.Broadcast( NetFlags.HostOnly )]
+	void Exploded()
+	{
+		Play( "explode" );
+		sinceBlast = 0;
+		if ( Loaded( ShipData.Blast ) is not { } shape ) return;
+		blast = Child( GameObject, "Explosion" );
+		blast.LocalPosition = Size.Center;
+		blast.LocalScale = 0.01f;
+		var renderer = blast.AddComponent<ModelRenderer>();
+		renderer.Model = shape;
+		renderer.MaterialOverride = Material.Load( ShipData.BlastMaterial );
+		renderer.RenderType = ModelRenderer.ShadowRenderType.Off;
+		Glow( blast, new Color( 1, 0.5f, 0.2f ) * 6, 30 );
+	}
+
+	/// <summary>Throws off whatever has come loose, on each machine.</summary>
+	void Shed()
+	{
+		if ( Destroyed )
+		{
+			foreach ( var name in pieces.Keys )
+				if ( name is not ("cabin" or "hatch" or "suit") ) Throw( name );
+			if ( thrown.Add( "" ) && GetComponent<ModelCollider>() is { } collider && Loaded( ShipData.Wreck ) is { } left ) collider.Model = left;
+			return;
+		}
+		if ( (Detached & 1) != 0 ) Throw( "cockpit" );
+		if ( (Detached & 4) != 0 ) Throw( "engine" );
+		if ( (Detached & 8) != 0 ) Throw( "supplies" );
+		if ( (Detached & 32) == 0 ) return;
+		Throw( "gear_front" );
+		Throw( "gear_left" );
+		Throw( "gear_right" );
+	}
+
+	void Throw( string name )
+	{
+		if ( !thrown.Add( name ) || !pieces.TryGetValue( name, out var renderer ) ) return;
+		renderer.Enabled = false;
+		var rigid = GetComponent<Rigidbody>();
+		var go = new GameObject( true, $"Ship {name}" ) { WorldTransform = WorldTransform };
+		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		go.Tags.Add( "debris" );
+		go.AddComponent<ModelRenderer>().Model = renderer.Model;
+		go.AddComponent<ModelCollider>().Model = renderer.Model;
+		var body = go.AddComponent<Rigidbody>();
+		var away = (go.WorldTransform.PointToWorld( renderer.Model.Bounds.Center ) - Middle).Normal + Vector3.Up * 0.5f;
+		body.Velocity = (rigid.IsValid() ? rigid.Velocity : default) + away * Game.Random.Float( 6, 12 ) * Meter;
+		body.AngularVelocity = Vector3.Random * 3;
+		debris.Add( go );
 	}
 
 	[Rpc.Broadcast( NetFlags.HostOnly )]
@@ -898,16 +1010,16 @@ public sealed class Ship : Component, Component.IDamageable, Component.IPressabl
 		if ( disrupts ) flicker = 0;
 	}
 
-	/// <summary>Works on whatever is damaged, parts first.</summary>
+	/// <summary>Works on whatever else is damaged, parts first.</summary>
 	[Rpc.Host]
 	void Repair( Vector3 at, float time )
 	{
-		if ( at.Distance( WorldTransform.PointToWorld( ShipData.Bounds.Center ) ) > 30 * Meter ) return;
+		if ( Destroyed || at.Distance( Middle ) > 30 * Meter ) return;
 		time = Math.Min( time, 0.1f );
 		foreach ( var part in Enum.GetValues<Part>() )
 		{
-			if ( !Has( part ) ) continue;
-			float done = repair.GetValueOrDefault( part ) + time / ComponentRepairTime;
+			if ( part == Part.Engine || !Has( part ) ) continue;
+			float done = repair.GetValueOrDefault( part ) + time / PartRepairTime;
 			repair[part] = done;
 			if ( done >= 1 ) Broken &= ~(int)part;
 			return;
@@ -924,10 +1036,16 @@ public sealed class Ship : Component, Component.IDamageable, Component.IPressabl
 	protected override void OnDisabled()
 	{
 		LetGo();
-		Restore();
+		base.OnDisabled();
 		Loop( ref ambient, null, false );
 		Loop( ref thruster, null, false );
 		Loop( ref alarm, null, false );
+	}
+
+	protected override void OnDestroy()
+	{
+		foreach ( var piece in debris )
+			if ( piece.IsValid() ) piece.Destroy();
 	}
 }
 
@@ -938,16 +1056,18 @@ internal sealed class ShipPrefab : ResourceLoader<GameMount>
 
 	protected override object Load()
 	{
-		var model = Model.Load( ShipData.Body );
-		ShipData.Bounds = model.Bounds;
-		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", "Ship" ).WithMetadata( "Group", Host.Title ).WithMetadata( "PreviewModel", ShipData.Body );
+		var hull = Model.Load( ShipData.Hull );
+		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", "Ship" ).WithMetadata( "Group", Host.Title ).WithMetadata( "PreviewModel", ShipData.Preview );
 		using ( builder.Scope() )
 		{
 			Game.ActiveScene.Enabled = false;
 			var root = new GameObject( true, "Ship" ) { NetworkMode = NetworkMode.Object };
 			root.Tags.Add( "removable" );
 			root.AddComponent<Ship>();
-			root.AddComponent<ModelCollider>().Model = model;
+			// The game's attach point is the middle of a standing body, and the chair wants its feet.
+			Craft.AddChair( root, ShipData.Seat + Vector3.Down * 0.9f * Space.Scale, ShipData.Seat + Vector3.Up * 0.85f * Space.Scale,
+				ShipData.Seat + new Vector3( -1.2f, 0, -0.8f ) * Space.Scale );
+			root.AddComponent<ModelCollider>().Model = hull;
 			var body = root.AddComponent<Rigidbody>();
 			body.MassOverride = 3000;
 			body.AngularDamping = 2;

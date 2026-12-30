@@ -9,16 +9,19 @@ public sealed class Fireball : Component
 	Func<GameObject, bool> wanted;
 	TimeSince age;
 
-	public static void Throw( Creature owner, Vector3 from, Vector3 direction, float damage, float radius, Func<GameObject, bool> wanted )
+	public static void Throw( Creature owner, Vector3 from, Vector3 direction, float damage, float radius, Func<GameObject, bool> wanted, Color? tint = null )
 	{
 		var go = new GameObject( true, "Fireball" ) { WorldPosition = from };
 		var renderer = go.AddComponent<ModelRenderer>();
 		renderer.Model = Model.Load( "models/dev/sphere.vmdl" );
-		renderer.Tint = new Color( 1, 0.45f, 0.05f );
+		renderer.Tint = tint ?? new Color( 1, 0.45f, 0.05f );
 		go.WorldScale = MathF.Max( radius, 48 ) / 48 * 10 / renderer.Model.Bounds.Size.x;
+		if ( tint is null )
+		{
 		var light = go.AddComponent<PointLight>();
 		light.LightColor = new Color( 3, 1.2f, 0.2f );
 		light.Radius = 120;
+		}
 		var ball = go.AddComponent<Fireball>();
 		ball.owner = owner;
 		ball.velocity = direction.Normal * 650;
@@ -39,14 +42,13 @@ public sealed class Fireball : Component
 		var direct = owner.Nearest( next, 80, g => wanted( g )
 			&& Creature.Flat( g.WorldPosition - next ) < 24 && next.z > g.WorldPosition.z && next.z < g.WorldPosition.z + 90 );
 		var wall = Scene.Trace.Ray( WorldPosition, next ).IgnoreGameObjectHierarchy( owner.GameObject ).WithoutTags( "trigger", "player" ).Run();
-		if ( direct is null && !(wall.Hit && wall.GameObject?.GetComponent<Creature>() is null) )
+		if ( direct is null && !(wall.Hit && wall.GameObject?.GetComponent<BaseNpc>() is null) )
 		{
 			WorldPosition = next;
 			return;
 		}
-		var creatures = Scene.GetAll<Creature>().Where( c => c != owner && !c.Dead ).Select( c => c.GameObject );
-		foreach ( var victim in creatures.Concat( Scene.GetAll<PlayerController>().Select( p => p.GameObject ) ).ToList() )
-			if ( wanted( victim ) && (victim == direct || victim.WorldPosition.Distance( next ) < radius) )
+		foreach ( var victim in Creature.Everyone( Scene ).ToList() )
+			if ( victim != owner.GameObject && Creature.Alive( victim ) && wanted( victim ) && (victim == direct || victim.WorldPosition.Distance( next ) < radius) )
 				owner.Hurt( victim, damage );
 		GameObject.Destroy();
 	}

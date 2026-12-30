@@ -24,6 +24,19 @@ internal sealed class SceneNode
 	Matrix4x4? local;
 	public Matrix4x4 Local => local ??= ReadLocal();
 
+	/// <summary>Whether this, or what it hangs from, has been moved.</summary>
+	public bool Shifted { get => shifted || Parent?.Shifted == true; private set => shifted = value; }
+	bool shifted;
+
+	/// <summary>Moves a root and all that hangs from it. It has to be done before anything below is placed.</summary>
+	public void Shift( System.Numerics.Vector3 offset )
+	{
+		Shifted = true;
+		var moved = World;
+		moved.Translation -= offset;
+		world = moved;
+	}
+
 	public SceneNode( ObjectRef obj, SceneNode parent = null )
 	{
 		Object = obj;

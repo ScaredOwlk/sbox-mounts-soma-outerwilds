@@ -19,7 +19,7 @@ public sealed class NetherworldGate : Component, Component.IPressable
 	{
 		if ( !master.IsValid() || Minion.Of( Scene, master ).Count( m => !m.Dead ) >= HordeLimit ) return;
 		var at = WorldPosition + WorldRotation.Forward * 50 + WorldRotation.Right * Game.Random.Float( -30, 30 );
-		Npc.Summon( MinionPrefab, at, master, Team.Horde );
+		Npc.Summon( MinionPrefab, at, master, Team.Horde, WorldRotation );
 	}
 
 	IPressable.Tooltip? IPressable.GetTooltip( IPressable.Event e ) => new IPressable.Tooltip( GameObject.Name, "touch_app", "Summon minion" );

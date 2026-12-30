@@ -13,11 +13,12 @@ public sealed class Npc : Creature
 
 	Vector3 home, wander;
 	bool started;
-	GameObject target;
-	GameObject threat;
+	GameObject target, threat, ordered;
 	TimeUntil look, move, spell;
 
-	protected override float CorpseTime => Role == Role.Overlord ? 15 : 6;
+	protected override float CorpseTime => Role == Role.Overlord ? 15 : 10;
+	protected override bool Alert => target.IsValid();
+	protected override bool Fleeing => Team == Team.Friendly && Alive( threat ) && threat.WorldPosition.Distance( WorldPosition ) < 500;
 
 	void Begin()
 	{
@@ -28,15 +29,15 @@ public sealed class Npc : Creature
 		for ( int i = 0; i < MinionCount; i++ )
 		{
 			var angle = i * MathF.Tau / MinionCount;
-			var at = WorldPosition + new Vector3( MathF.Cos( angle ), MathF.Sin( angle ), 0 ) * 90;
-			Summon( MinionPrefabs[i % MinionPrefabs.Length], at, GameObject, Team );
+			var at = WorldPosition + new Vector3( MathF.Cos( angle ), MathF.Sin( angle ), 0 ) * 110;
+			Summon( MinionPrefabs[i % MinionPrefabs.Length], at, GameObject, Team, WorldRotation );
 		}
 	}
 
-	public static Minion Summon( string prefabPath, Vector3 at, GameObject master, Team team )
+	public static Minion Summon( string prefabPath, Vector3 at, GameObject master, Team team, Rotation facing )
 	{
-		if ( PrefabFile.Load( prefabPath ) is not { } prefab ) return null;
-		var go = GameObject.Clone( prefab, new Transform( at ) );
+		if ( string.IsNullOrEmpty( prefabPath ) || PrefabFile.Load( prefabPath ) is not { } prefab ) return null;
+		var go = GameObject.Clone( prefab, new Transform( at, facing ) );
 		var minion = go.GetComponent<Minion>();
 		if ( minion is not null )
 		{
@@ -47,30 +48,21 @@ public sealed class Npc : Creature
 		return minion;
 	}
 
-	/// <summary>Allies of the horde (computer overlords among them) hunt enemies; enemies hunt the horde and players.</summary>
-	bool Foe( GameObject go )
-	{
-		if ( Team == Team.Friendly ) return false;
-		if ( go.GetComponent<Creature>() is not { } creature ) return Team == Team.Hostile; // a player
-		if ( creature.Master == GameObject ) return false;
-		return creature.Team == (Team == Team.Hostile ? Team.Horde : Team.Hostile);
-	}
-
 	protected override void OnHurt( GameObject attacker )
 	{
 		threat = attacker;
-		if ( Team != Team.Friendly && Alive( attacker ) && attacker != GameObject ) target = attacker;
+		if ( Team != Team.Friendly && Alive( attacker ) && attacker != GameObject && attacker.GetComponent<Creature>()?.Team != Team )
+			target = attacker;
 	}
 
-	protected override void Think()
+	protected override void Act()
 	{
 		if ( !started ) Begin();
 		Mana = MathF.Min( Mana + Time.Delta * 4, MaxMana );
 
 		if ( Team == Team.Friendly )
 		{
-			if ( Alive( threat ) && threat.WorldPosition.Distance( WorldPosition ) < 500 )
-				MoveTo( WorldPosition + (WorldPosition - threat.WorldPosition).WithZ( 0 ).Normal * 200 );
+			if ( Fleeing ) MoveTo( WorldPosition + (WorldPosition - threat.WorldPosition).WithZ( 0 ).Normal * 200 );
 			else Wander();
 			return;
 		}
@@ -89,37 +81,73 @@ public sealed class Npc : Creature
 			return;
 		}
 
-		var distance = Flat( target.WorldPosition - WorldPosition );
 		Face( target.WorldPosition );
+		if ( Acting ) return;
+		var distance = Flat( target.WorldPosition - WorldPosition );
 		if ( Role == Role.Overlord && spell && Cast( target, distance ) ) return;
-		float reach = Height * 0.8f;
-		if ( distance > reach ) { MoveTo( target.WorldPosition, reach * 0.8f ); return; }
+
+		var foe = target;
+		float reach = 45 + Height * 0.35f;
+		bool shooter = Has( Move.Ranged ) && (!Has( Move.Attack ) || DisplayName.Contains( "archer", StringComparison.OrdinalIgnoreCase ));
+		if ( Has( Move.Ranged ) && AttackReady && distance > reach * 2 && distance < 600 && (shooter || Game.Random.Float( 0, 1 ) < 0.02f) )
+		{
+			Shoot( foe );
+			return;
+		}
+		if ( shooter && distance < 450 && distance > reach )
+		{
+			Halt();
+			return;
+		}
+		if ( distance > reach ) { MoveTo( foe.WorldPosition, reach * 0.8f ); return; }
 		Halt();
 		if ( !AttackReady ) return;
-		Swing( Motion.Melee, Cooldown );
-		Hurt( target, Damage );
+		var attack = Has( Move.AttackHurt ) && Health < MaxHealth * 0.35f ? Move.AttackHurt : Has( Move.Attack ) ? Move.Attack : Move.Latch;
+		Strike( attack, Cooldown, () => Hit( foe, Damage, reach + 30 ) );
 	}
 
-	/// <summary>An overlord sends his horde at whatever he is fighting.</summary>
+	void Shoot( GameObject foe )
+	{
+		Strike( Move.Ranged, Cooldown * 1.8f, () =>
+		{
+			if ( !Alive( foe ) ) return;
+			var from = WorldPosition + Vector3.Up * Height * 0.7f + WorldRotation.Forward * 24;
+			Fireball.Throw( this, from, foe.WorldPosition + Vector3.Up * 36 - from, Damage, 24, Foe, new Color( 0.5f, 0.4f, 0.3f ) );
+			if ( Has( Move.Reload ) ) After( 0.6f, () => Perform( Move.Reload, 0, 1.5f ) );
+		} );
+	}
+
+	/// <summary>An overlord orders his horde as a player with the gauntlet would, with the gestures to match.</summary>
 	void Command()
 	{
 		if ( Role != Role.Overlord ) return;
-		foreach ( var minion in Minion.Of( Scene, GameObject ) )
+		var horde = Minion.Of( Scene, GameObject ).Where( m => !m.Dead ).ToList();
+		var foe = Alive( target ) ? target : null;
+		if ( foe != ordered )
 		{
-			if ( Alive( target ) ) minion.Attack( target );
-			else minion.Recall();
+			ordered = foe;
+			if ( horde.Count > 0 && !Acting )
+			{
+				bool far = foe is not null && Flat( foe.WorldPosition - WorldPosition ) > 350;
+				Movement?.Stop();
+				Perform( foe is null ? Move.CommandRecall : far && Has( Move.CommandCharge ) ? Move.CommandCharge : Move.CommandSend, 0, 2 );
+			}
+			if ( foe is null )
+				foreach ( var minion in horde ) minion.Recall();
 		}
+		if ( foe is null ) return;
+		foreach ( var minion in horde ) minion.Attack( foe );
 	}
 
 	void Wander()
 	{
 		if ( move )
 		{
-			move = Game.Random.Float( 3, 7 );
+			move = Game.Random.Float( 8, 20 );
 			wander = home + new Vector3( Game.Random.Float( -300, 300 ), Game.Random.Float( -300, 300 ), 0 );
 			wander = Scene.NavMesh.GetClosestPoint( wander ) ?? wander;
 		}
-		MoveTo( wander, 30 );
+		if ( Flat( wander - WorldPosition ) > 40 && !Acting ) MoveTo( wander, 30, true );
 	}
 
 	bool Cast( GameObject foe, float distance )
@@ -129,8 +157,14 @@ public sealed class Npc : Creature
 		if ( Mana < cost || distance > Sight ) return false;
 		Mana -= cost;
 		spell = Game.Random.Float( 4, 7 );
-		Halt();
-		Swing( Motion.Cast, 1 );
+		var move = choice == 2 && Sequel ? Move.Heal : Move.Cast;
+		Strike( Has( move ) ? move : Move.Cast, 1, () => Spell( choice, foe ), 0.5f );
+		return true;
+	}
+
+	void Spell( int choice, GameObject foe )
+	{
+		if ( !Alive( foe ) ) return;
 		var hand = WorldPosition + Vector3.Up * Height * 0.7f + WorldRotation.Forward * 24;
 		var aim = foe.WorldPosition + Vector3.Up * 36 - hand;
 
@@ -155,6 +189,5 @@ public sealed class Npc : Creature
 				Heal( 60 );
 			}
 		}
-		return true;
 	}
 }

@@ -6,7 +6,7 @@ internal sealed class ModelLoader( Asset asset ) : ResourceLoader<OverlordBaseMo
 {
 	/// <summary>s&amp;box units per game unit.</summary>
 	internal const float Scale = 39.37f;
-	const int MaxClips = 80;
+	const int MaxClips = 420;
 
 	internal static Vector3 Position( V3 v ) => new Vector3( v.Z, v.X, v.Y ) * Scale;
 	static Vector3 Direction( V3 v ) => new( v.Z, v.X, v.Y );
@@ -62,8 +62,11 @@ internal sealed class ModelLoader( Asset asset ) : ResourceLoader<OverlordBaseMo
 			builder.AddCollisionMesh( physics, triangles );
 			builder.AddTraceMesh( physics, triangles );
 		}
-		if ( bones.Length > 0 ) Animate( builder, data, names );
-		return builder.Create();
+		var travels = new Dictionary<string, ClipTravel>( StringComparer.OrdinalIgnoreCase );
+		if ( bones.Length > 0 ) Animate( builder, data, names, world, travels );
+		var model = builder.Create();
+		RootMotion.Set( model, travels );
+		return model;
 	}
 
 	static void Add( ModelBuilder builder, MeshData mesh, Slot slot, BoneData[] bones, M4[] world, Material material, List<Vector3> physics, List<int> triangles )
@@ -149,34 +152,45 @@ internal sealed class ModelLoader( Asset asset ) : ResourceLoader<OverlordBaseMo
 		builder.AddMesh( result );
 	}
 
-	void Animate( ModelBuilder builder, ModelData data, string[] names )
+	void Animate( ModelBuilder builder, ModelData data, string[] names, M4[] world, Dictionary<string, ClipTravel> travels )
 	{
 		var bones = data.Bones;
 		var set = bones.Select( b => b.Name ).ToHashSet( StringComparer.OrdinalIgnoreCase );
-		var candidates = data.Animations.Select( c => (Asset: Host.Library.Find( c, asset, AssetKind.Animation ), Linked: true) )
-			.Concat( asset.Pack.Assets.Where( a => a.Kind == AssetKind.Animation ).Select( a => (Asset: a, Linked: false) ) );
+
+		// The model's own links, then everything made for its kind of skeleton.
+		var linked = data.Animations.Select( c => Host.Library.Find( c, asset, AssetKind.Animation ) ).Where( a => a is not null ).ToList();
+		var shared = Moves.Namespaces( Formats.Library.Namespace( asset.Chunk ), asset.Name ).SelectMany( Host.Library.Animations ).ToList();
+		if ( shared.Count < 5 ) shared.AddRange( asset.Pack.Assets.Where( a => a.Kind == AssetKind.Animation ) );
+
+		var space = Formats.Library.Namespace( asset.Chunk ).ToUpperInvariant();
+		if ( space == "MINION" || space.StartsWith( "MINION_" ) )
+			linked.InsertRange( 0, Host.Library.Animations( "MINION" ) );
 
 		var seen = new HashSet<Asset>();
 		var taken = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
-		foreach ( var (clipAsset, linked) in candidates )
+		foreach ( var (clipAsset, isLinked) in linked.Select( a => (a, true) ).Concat( shared.OrderByDescending( a => a.Pack == asset.Pack ).Select( a => (a, false) ) ) )
 		{
-			if ( seen.Count >= MaxClips ) break;
-			if ( clipAsset is null || seen.Contains( clipAsset ) ) continue;
+			if ( taken.Count >= MaxClips ) break;
+			if ( !seen.Add( clipAsset ) || Moves.Skip( clipAsset.Name ) || taken.Contains( clipAsset.Name ) ) continue;
 			ClipData clip;
 			try { clip = Geometry.Clip( clipAsset ); }
 			catch ( Exception e ) { Log.Warning( $"{Path}: {clipAsset.Name}: {e.Message}" ); continue; }
-			if ( !linked && !Catalog.Fits( clip, set ) ) continue;
-			seen.Add( clipAsset );
+			if ( !isLinked && !Catalog.Fits( clip, set ) ) continue;
+			var name = clipAsset.Name;
+			taken.Add( name );
 
 			var tracks = new Dictionary<string, TrackData>( StringComparer.OrdinalIgnoreCase );
 			foreach ( var t in clip.Tracks ) tracks.TryAdd( t.Bone, t );
 			float fps = clip.Fps is > 1 and < 240 ? clip.Fps.Value : 30;
 			int frames = (int)Math.Min( Math.Ceiling( clip.DurationUs / 1e6 * fps ) + 1, 1800 );
-			var name = clipAsset.Name;
-			for ( int n = 2; !taken.Add( name ); n++ ) name = $"{clipAsset.Name}_{n}";
+
+			// A clip that walks away from its origin is played in place; the body does the walking.
+			var travel = Moves.Travels( name ) ? Formats.Travel.Find( bones, world, clip ) : null;
+			if ( travel is not null )
+				travels[name] = new ClipTravel( Direction( travel.Delta ) * Scale, travel.Seconds );
 
 			var animation = builder.AddAnimation( name, fps );
-			animation.Looping = !new[] { Motion.Death, Motion.Melee, Motion.Ranged, Motion.Cast, Motion.Jump }.Any( m => Catalog.Pick( [name], m ) is not null );
+			animation.Looping = Moves.Loops( name );
 			for ( int frame = 0; frame < frames; frame++ )
 			{
 				double time = frame * 1e6 / fps;
@@ -195,6 +209,7 @@ internal sealed class ModelLoader( Asset asset ) : ResourceLoader<OverlordBaseMo
 							rotation = Flipped( bones[i] ) ? q.Conjugate : q;
 						}
 					}
+					if ( travel?.Bone == i ) position = travel.Strip( bones, world, position, time / 1e6 );
 					pose.Add( new Transform( Position( position ), Turn( rotation ) ) );
 				}
 				animation.AddFrame( pose );
@@ -230,4 +245,24 @@ internal sealed class ModelLoader( Asset asset ) : ResourceLoader<OverlordBaseMo
 		float f = (float)((time - keys[low].Time) / Math.Max( 1.0, (double)keys[high].Time - keys[low].Time ));
 		return keys[low].Value + (keys[high].Value - keys[low].Value) * f;
 	}
+}
+
+/// <summary>How far a clip carries its creature (s&amp;box units, +X forward) and how long it takes.</summary>
+public readonly record struct ClipTravel( Vector3 Delta, float Seconds )
+{
+	public float Speed => Seconds > 0.05f ? Delta.WithZ( 0 ).Length / Seconds : 0;
+}
+
+/// <summary>What the loader took out of each model's clips, for whoever drives the model.</summary>
+public static class RootMotion
+{
+	static readonly Dictionary<Model, Dictionary<string, ClipTravel>> table = new();
+
+	internal static void Set( Model model, Dictionary<string, ClipTravel> travels )
+	{
+		if ( model is not null ) table[model] = travels;
+	}
+
+	public static ClipTravel? Find( Model model, string clip ) =>
+		model is not null && clip is not null && table.TryGetValue( model, out var clips ) && clips.TryGetValue( clip, out var travel ) ? travel : null;
 }

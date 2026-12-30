@@ -6,11 +6,8 @@ namespace OverlordMount.Formats;
 
 public enum Role { Unknown, MinionBrown, MinionRed, MinionGreen, MinionBlue, Overlord, Enemy, Friendly }
 
-public enum Motion { Idle, Walk, Run, Melee, Ranged, Cast, Death, Jump, Swim, Drown, Latch, Heal }
-
 /// <summary>
-/// Guesses which creature a model is and which clip is which motion, by name.
-/// These two tables are the things to tune from the probe report.
+/// Guesses which creature a model is, by name. Clips are sorted by <see cref="Moves"/>.
 /// </summary>
 public static class Catalog
 {
@@ -45,31 +42,6 @@ public static class Catalog
 		foreach ( var bad in new[] { "temp", "lod", "black", "colorless", "legion", "drummer", "cs_", "facefx" } )
 			if ( text.Contains( bad ) ) rank += 2;
 		return rank;
-	}
-
-	static readonly Dictionary<Motion, string[]> Keys = new()
-	{
-		[Motion.Idle] = ["idle", "stand", "breath", "wait"],
-		[Motion.Walk] = ["walk"],
-		[Motion.Run] = ["run", "charge", "sprint"],
-		[Motion.Melee] = ["attack", "slash", "stab", "hit_", "swing", "bite", "melee", "chop"],
-		[Motion.Ranged] = ["throw", "fireball", "shoot", "ranged", "fire_attack"],
-		[Motion.Cast] = ["cast", "spell", "magic"],
-		[Motion.Death] = ["death", "die", "dying"],
-		[Motion.Jump] = ["jump", "leap", "pounce"],
-		[Motion.Swim] = ["swim"],
-		[Motion.Drown] = ["drown"],
-		[Motion.Latch] = ["backstab", "latch", "climb", "onback", "stab"],
-		[Motion.Heal] = ["heal", "revive", "resurrect"],
-	};
-
-	/// <summary>The best clip for a motion, or null. Shorter names win: "Run" before "Run_Carry_Barrel".</summary>
-	public static string Pick( IEnumerable<string> clips, Motion motion )
-	{
-		foreach ( var key in Keys[motion] )
-			if ( clips.Where( c => c.Contains( key, StringComparison.OrdinalIgnoreCase ) ).OrderBy( c => c.Length ).FirstOrDefault() is { } clip )
-				return clip;
-		return null;
 	}
 
 	/// <summary>A clip fits a skeleton when at least 70 % of its tracks, and at least 3, name one of its bones.</summary>

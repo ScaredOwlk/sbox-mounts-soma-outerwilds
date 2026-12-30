@@ -93,6 +93,7 @@ public sealed class GhostbirdNpc : BaseNpc, Component.IDamageable.IEvents
 	string artifactBone;
 	bool attached;
 	TimeSince sinceContact, sinceLit = float.MaxValue;
+	TimeUntil nextProvoke;
 
 	GameObject quarry;
 
@@ -123,6 +124,18 @@ public sealed class GhostbirdNpc : BaseNpc, Component.IDamageable.IEvents
 	float lastYaw, turnRate;
 	string idleUnaware, idleHostile, idleLantern, walk, stalk, stalkLeft, stalkRight, run, runLeft, runRight, turnLeft, turnRight;
 	string scream, grab, snap, blowOut, death;
+
+	/// <summary>
+	/// Makes every other NPC an enemy of this one from the start, as most only fight back, and not all of those. Those that
+	/// come along later are caught the next time round.
+	/// </summary>
+	void Provoke()
+	{
+		nextProvoke = 0.5f;
+		if ( Prisoner || Act == Dead ) return;
+		foreach ( var other in Scene.GetAllComponents<BaseNpc>() )
+			if ( other is not GhostbirdNpc ) other.SetRelationship( GameObject, Disposition.Hostile );
+	}
 
 	/// <summary>Every player and NPC is an enemy, whichever game it came from. Only its own kind are not.</summary>
 	public override Relationship GetRelationship( GameObject other )
@@ -202,6 +215,7 @@ public sealed class GhostbirdNpc : BaseNpc, Component.IDamageable.IEvents
 		turnRate += (rate - turnRate) * Math.Min( Time.Delta * 8, 1 );
 		if ( !Tags.Has( "ragdoll" ) ) Animate();
 		PlayAnimationSounds();
+		if ( Networking.IsHost && nextProvoke ) Provoke();
 		if ( artifact.IsValid() )
 		{
 			// Open while it is calm, focused while it makes up its mind, and shut once it is after someone.
